@@ -47,7 +47,7 @@ unmeasurable, UV11 positional-only pairing).
 
 | product | result |
 | --- | --- |
-| injection recovery (886 Swift + 3061 TESS) | Swift monotonic to 1.00; TESS 120 s blind to tau ≤ 120 s; plot in `plots/sensitivity.png` |
+| injection recovery (880 Swift + 3061 TESS) | Swift monotonic to 1.00; TESS 120 s blind to tau ≤ 120 s; plot in `plots/sensitivity.png` |
 | shift nulls (2000 trials) | 0.77%/1.6% chance per window; UV11 p=0.067/0.032 |
 | background control (70.8 h) | 0 false positives |
 | held-out target | AD Leo s45, defined + blinded |

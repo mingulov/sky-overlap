@@ -614,11 +614,12 @@ def run_pipeline(cache_dir, events_csv, coverage_csv,
         w = csv.writer(f, lineterminator="\n")
         w.writerow(["event_id", "obsid", "utcfinit_s", "onset_met",
                     "peak_met", "end_met", "onset_bjd", "peak_bjd",
-                    "end_bjd"])
+                    "end_bjd", "nbins", "duration_s"])
         for d in derived:
             w.writerow([d["event_id"], d["obsid"], d["utcfinit"],
                         d["onset_met"], d["peak_met"], d["end_met"],
-                        d["onset_bjd"], d["peak_bjd"], d["end_bjd"]])
+                        d["onset_bjd"], d["peak_bjd"], d["end_bjd"],
+                        d["nbins"], d["duration_s"]])
     return {"n_files": len(files), "derived": derived, "per_obs": per_obs,
             "bjd_sidecar": str(sidecar),
             "coverage_s": sum(b - a for a, b in merge_gti(gti_all))}

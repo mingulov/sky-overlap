@@ -42,7 +42,7 @@ only `00094128004` and `00094128007` change. Onsets/ends in MET:
 | 00094128004 ev2 (UV5) | 567860784.96 → 567860824.96 | 567860784.96 → 567860804.96 | trailing bin 1225 isolated across one sub-threshold bin; dropped |
 | 00094128007 ev1 (UV7) | 568107980.90 → 568108300.90 | 568108000.90 → 568108220.90 | leading bin 65 isolated; dropped. Bins 67–88 merge across observed 10 s and 40 s gaps |
 | 00094128007 ev2 | — (merged above) | 568108280.90 → 568108300.90 | split: the gap between run end (edges[89]) and the 95–96 pair is exactly 60 s of valid bins, no longer merged |
-| 00094128007 ev3 (UV7) | 568108380.90 → 568108630.90 | 568108450.90 → 568108630.90 | leading bin 105 isolated; dropped. Bins 112–129 merge across a 10 s gap |
+| 00094128007 ev3 (UV7 region; greedy assigns UV7 to ev1) | 568108380.90 → 568108630.90 | 568108450.90 → 568108630.90 | leading bin 105 isolated; dropped. Bins 112–129 merge across a 10 s gap |
 
 All changed onsets still match the same published UV IDs within the
 frozen 300 s tolerance (matched set unchanged:
@@ -98,8 +98,8 @@ its cause is not pointing scatter. Quiescent rates agree to 0.1%
 inclusive-vs-screened on three quiet files, rising 12% and 7% on two
 others, consistent with the screen excluding below-median-rate time.
 
-**Screened re-run (v3).** 44,142 s of screen exposure vs 63,763 s
-STDGTI (69%). 8 screened triggers:
+**Screened re-run (v3).** 44,142.16 s of screen exposure vs
+63,761.58 s inclusive (69.2%, fragment unions). 8 screened triggers:
 
 | obsid | v1 onset → end | v3 onset → end | verdict |
 | --- | --- | --- | --- |
@@ -144,9 +144,12 @@ including the UV11 20 s counterpart confirmed by the 120 s stream and
 Swift. A single flagged row is present-but-bad (no level information);
 only a *deleted* row marks a true time discontinuity. So the trend
 uses `trend_segments`, which splits only where adjacent good rows jump
-in time or cadence number, and bridges bad rows. The missing-row
-boundary itself is identical across coverage, detrending and
-detection; the synthetic now yields 0 triggers and exactly 24,000 s.
+in time or cadence number, and bridges bad rows. A deleted row with
+good rows on both sides splits all three stages identically; one
+corner differs by design: a missing row adjacent to a flagged row
+splits coverage and detection (row gap) while the trend bridges it
+(non-adjacent good rows carry no level step). The synthetic now
+yields 0 triggers and exactly 24,000 s.
 
 **Re-run (3 files).** Byte-identical events and coverage: real files
 contain no missing rows (max adjacent good-row step 1.0000 cadences,
@@ -212,19 +215,25 @@ photon-level for Swift (Poisson times, uniform-disk positions
 about the measured centroid, GTI-clipped as selection would cut
 them), flux-level for TESS through the unchanged `detect_flares`.
 Grids are principled, never tuned to published flares: peaks at
-k = 3/5/8/13 local sigma above quiescent, tau 20/60/180 s
+k = 3/5/8/13 local sigma EXCESS above quiescent, tau 20/60/180 s
 (Swift) and 30/120/480 s (TESS). Matching (60 s / 3 cadences)
 vetoes detections that also sit on a BASELINE event (ambiguous,
 not a hit). Two design bugs were caught by the data: crowded
 trials (1000+ simultaneous flares bias quiescent/sigma) are now
 round-robin batched, and phase-locked gap sites (which faked
 0.51 recovery at a 0.04 cell) carry uniform sampling-phase
-jitter. 9 tests on synthetic fixtures.
+jitter. A third bug came from branch review: Swift peaks were built
+as q+k·sigma total rate on top of data already containing q,
+mislabelling the grid by ~2–3 sigma; peaks are now excess-only
+(`swift_excess_peak` takes no quiescent, so the mistake is
+unrepresentable) and placement/photon RNG streams are split. 10
+tests on synthetic fixtures.
 
-**Recovery** (`recovery_swift.csv`: 886, `recovery_tess.csv`:
+**Recovery** (`recovery_swift.csv`: 880, `recovery_tess.csv`:
 3061 injections, seed 7; plot in `plots/sensitivity.png`).
-Swift is textbook-monotonic in k and tau (k=13: 0.83–1.00;
-k=5/tau=60: 0.43); near-gap equals quiet (0.45 vs 0.43),
+Swift is textbook-monotonic in k and tau (k=13: 0.59–1.00;
+k=8/tau=60: 0.55; k=5/tau=60: 0.08; k=3: <=0.02 everywhere);
+near-gap equals quiet (0.05 vs 0.08 at k=5, 0.98 vs 1.00 at k=13),
 validating the GTI-aware binning. Onset bias is ~0 +/- seconds;
 end error is structurally negative (threshold-crossing end vs
 the t0+3tau 95%-fluence convention, e.g. -1000 s at tau=480).

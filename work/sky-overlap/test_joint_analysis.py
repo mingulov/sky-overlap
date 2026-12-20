@@ -165,5 +165,24 @@ class AnalyzeTests(unittest.TestCase):
         self.assertEqual(rows[("T2", ta.STREAM_20S)]["eligible"], "False")
 
 
+class EmptyTests(unittest.TestCase):
+    def test_empty_sidecar_fails_closed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            write_csv(d / "empty_bjd.csv",
+                      ["event_id", "obsid", "utcfinit_s", "onset_met",
+                       "peak_met", "end_met", "onset_bjd", "peak_bjd",
+                       "end_bjd"], [])
+            write_csv(d / "ev.csv",
+                      ["target", "stream", "clock", "event_id", "start_us"],
+                      [])
+            write_csv(d / "cov.csv",
+                      ["target", "stream", "clock", "lo_us", "hi_us"], [])
+            with self.assertRaises(ValueError):
+                ja.analyze(str(d / "empty_bjd.csv"), str(d / "ev.csv"),
+                           str(d / "cov.csv"), str(d / "cov.csv"),
+                           str(d / "out.csv"))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -91,6 +91,8 @@ def analyze(sidecar_path, tess_events_path, tess_coverage_path,
             ref_path=None):
     """Per-trigger joint rows; also writes them to out_path CSV."""
     triggers = load_sidecar(sidecar_path)
+    if not triggers:
+        raise ValueError(f"no triggers in sidecar: {sidecar_path}")
     starts = {}
     with open(tess_events_path, newline="") as f:
         for row in csv.DictReader(f):

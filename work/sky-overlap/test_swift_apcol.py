@@ -652,6 +652,14 @@ class PipelineTests(unittest.TestCase):
             self.assertEqual(summary["n_files"], 1)
             self.assertEqual(len(summary["derived"]), 1)
             build(tmp / "events.csv", tmp / "coverage.csv", tmp / "index")
+            # The sidecar persists the recorded count and duration.
+            with open(tmp / "events_bjd.csv", newline="") as f:
+                side = list(csv.DictReader(f))
+            self.assertEqual(len(side), 1)
+            ev = summary["derived"][0]
+            self.assertEqual(int(side[0]["nbins"]), ev["nbins"])
+            self.assertAlmostEqual(float(side[0]["duration_s"]),
+                                   ev["duration_s"])
 
     def test_missing_stdgti_raises_clear_error(self):
         from astropy.io import fits

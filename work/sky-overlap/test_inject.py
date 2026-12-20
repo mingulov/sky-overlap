@@ -57,13 +57,28 @@ class SwiftTrialTests(unittest.TestCase):
         q, sig = base["quiescent"], base["sigma_typ"]
         rng = np.random.default_rng(23)
         got = inj.swift_trial(t, x, y, gti, 1.0, 50.0, 50.0,
-                              [(1000.0, q + 13 * sig, 60.0, rng)])
+                              [(1000.0, 13 * sig, 60.0, rng)])
         self.assertEqual(len(got["events"]), 1)
         self.assertLess(abs(got["events"][0]["onset_met"] - 1000.0), 30.0)
         rng = np.random.default_rng(23)
         miss = inj.swift_trial(t, x, y, gti, 1.0, 50.0, 50.0,
-                               [(1000.0, q + 0.5 * sig, 60.0, rng)])
+                               [(1000.0, 0.5 * sig, 60.0, rng)])
         self.assertEqual(miss["events"], [])
+
+    def test_peak_is_excess_only(self):
+        # Grid peaks are EXCESS over quiescent (quiescent is not even a
+        # parameter, so counting it twice is unrepresentable), and the
+        # trial realizes peak*tau photons on top of the data.
+        self.assertAlmostEqual(inj.swift_excess_peak(0.3, 13.0), 3.9)
+        t, x, y, gti = quiet_swift()
+        base = inj.swift_trial(t, x, y, gti, 1.0, 50.0, 50.0, [])
+        sig = base["sigma_typ"]
+        rng = np.random.default_rng(23)
+        got = inj.swift_trial(t, x, y, gti, 1.0, 50.0, 50.0,
+                              [(1000.0, 13 * sig, 60.0, rng)])
+        expect = 13 * sig * 60.0
+        self.assertLess(abs(got["n_injected"] - expect),
+                        5 * np.sqrt(expect))
 
 
 class TessTrialTests(unittest.TestCase):

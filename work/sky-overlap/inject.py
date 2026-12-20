@@ -8,10 +8,15 @@ to SAP_FLUX, detected by the unchanged detect_flares). All detector
 code runs unmodified; only the input is augmented.
 
 Amplitude grids are principled, never tuned to published flares:
-peaks at k local-sigma above quiescent (k in {3,5,8,13} brackets the
-5-sigma threshold geometrically), durations spanning sub-bin to
-multi-run. Truth end is t0 + 3*tau (95% fluence), a documented
-convention; threshold-crossing ends truncate earlier by construction.
+peaks at k local-sigma EXCESS above quiescent (k in {3,5,8,13}
+brackets the 5-sigma threshold geometrically; the quiescent itself
+is already in the data, so it must not enter the peak),
+durations spanning sub-bin to multi-run. Truth end is t0 + 3*tau
+(95% fluence), a documented convention; threshold-crossing ends
+truncate earlier by construction. Grid-setting uses each file's own
+quiescent and sigma, which on flaring files includes the flare
+itself (mildly conservative there); the alternative -- a global
+scale -- would mislabel every file instead of one.
 
 Matching gate: a detection confirms an injection when its onset is
 within tol of t0 (Swift 60 s; TESS 3 cadences). A detection that also
@@ -180,21 +185,35 @@ def match_injections(detections, baseline, truth, tol):
     return rows
 
 
+def swift_excess_peak(sig, k):
+    """Injected Swift peak rate for grid point k: excess over quiescent.
+
+    Takes sigma only -- quiescent is deliberately not a parameter, so
+    adding it twice (once in the data, once in the injection) is
+    unrepresentable. The TESS side uses k*sig0 the same way.
+    """
+    return k * sig
+
+
 def swift_trial(t, x, y, gti, deadc, cx, cy, injections):
     """Bin + detect photons augmented with FRED injections.
 
-    injections: (t0, peak_cps, tau, rng). Synthetic photons fall in a
-    uniform disk of aperture radius around the measured centroid and
-    are clipped to the GTI union (what selection would keep). Returns
-    the event list plus quiescent and typical per-bin sigma.
+    injections: (t0, peak_cps, tau, rng) with peak_cps the EXCESS rate
+    above quiescent: synthetic photons are added on top of data that
+    already contains q. They fall in a uniform disk of aperture radius
+    around the measured centroid and are clipped to the GTI union
+    (what selection would keep). Returns the event list plus
+    quiescent, typical per-bin sigma and the injected photon count.
     """
     t = np.asarray(t, dtype=np.float64)
     x = np.asarray(x, dtype=np.float64)
     y = np.asarray(y, dtype=np.float64)
     ap = sa.PROTOCOL["aperture_pix"]
+    n_inj = 0
     for t0, peak, tau, rng in injections:
         ts = fred_times(rng, t0, peak, tau)
         ts = ts[sa.photon_inside_gti(ts, gti)]
+        n_inj += len(ts)
         r = ap * np.sqrt(rng.uniform(0, 1, len(ts)))
         th = rng.uniform(0, 2 * np.pi, len(ts))
         t = np.concatenate([t, ts])
@@ -204,7 +223,7 @@ def swift_trial(t, x, y, gti, deadc, cx, cy, injections):
     sig = float(np.median(lc["sigma"][lc["valid"]])) \
         if np.any(lc["valid"]) else float("nan")
     return {"events": sa.detect_events(lc), "quiescent": lc["quiescent"],
-            "sigma_typ": sig}
+            "sigma_typ": sig, "n_injected": n_inj}
 
 
 def tess_sigma0(flux, window=91):
@@ -267,14 +286,18 @@ def run_swift(cache_dir, out_csv, seed, ks=SWIFT_KS, taus=SWIFT_TAUS,
                "id": f"base{k}"} for k, e in enumerate(base["events"])]
         excl = [e["onset_met"] for e in base["events"]]
         used = sa.merge_gti(gti)
-        frng = np.random.default_rng([seed, fi])
+        # Placement and photon draws use independent streams, so the
+        # site sequence never shifts when the peak scale changes.
+        place_rng = np.random.default_rng([seed, fi, 0])
+        phot_rng = np.random.default_rng([seed, fi, 1])
         for k in ks:
             for tau in taus:
-                sites = quiet_sites(frng, used, excl, sites_per_cell,
+                sites = quiet_sites(place_rng, used, excl, sites_per_cell,
                                     max(600.0, 10 * tau), 300.0)
                 for bno, batch in enumerate(trial_batches(sites, 6)):
                     trial = f"{path.name}:q{k:g}/{tau:g}s/b{bno}"
-                    inj = [(s, q + k * sig, tau, frng) for s in batch]
+                    inj = [(s, swift_excess_peak(sig, k), tau, phot_rng)
+                           for s in batch]
                     det = swift_trial(t, x, y, gti, ev["deadc"], cx, cy,
                                       inj)["events"]
                     dd = [{"onset": e["onset_met"], "end": e["end_met"],
@@ -285,17 +308,17 @@ def run_swift(cache_dir, out_csv, seed, ks=SWIFT_KS, taus=SWIFT_TAUS,
                                      match_injections(dd, bl, truth,
                                                       SWIFT_TOL_S)):
                         fid += 1
-                        rows.append(_ledger("swift", sa.STREAM_ONSET,
-                                            trial, path.name, tr, k,
-                                            q + k * sig, tau, "quiet",
-                                            gap_distance(tr["t0"], used),
-                                            m))
+                        rows.append(_ledger(
+                            "swift", sa.STREAM_ONSET, trial, path.name,
+                            tr, k, swift_excess_peak(sig, k), tau, "quiet",
+                            gap_distance(tr["t0"], used), m))
         for k, tau in SWIFT_GAP_CELLS:
             sites = thin_sites([s for s, _ in near_gap_sites(
-                frng, used, [20.0, 60.0], 5.0)], max(120.0, 3 * tau))
+                place_rng, used, [20.0, 60.0], 5.0)], max(120.0, 3 * tau))
             for bno, batch in enumerate(trial_batches(sites, 6)):
                 trial = f"{path.name}:g{k:g}/{tau:g}s/b{bno}"
-                inj = [(s, q + k * sig, tau, frng) for s in batch]
+                inj = [(s, swift_excess_peak(sig, k), tau, phot_rng)
+                       for s in batch]
                 det = swift_trial(t, x, y, gti, ev["deadc"], cx, cy,
                                   inj)["events"]
                 dd = [{"onset": e["onset_met"], "end": e["end_met"],
@@ -305,10 +328,10 @@ def run_swift(cache_dir, out_csv, seed, ks=SWIFT_KS, taus=SWIFT_TAUS,
                 for tr, m in zip(truth, match_injections(dd, bl, truth,
                                                          SWIFT_TOL_S)):
                     fid += 1
-                    rows.append(_ledger("swift", sa.STREAM_ONSET, trial,
-                                        path.name, tr, k, q + k * sig,
-                                        tau, "near-gap",
-                                        gap_distance(tr["t0"], used), m))
+                    rows.append(_ledger(
+                        "swift", sa.STREAM_ONSET, trial, path.name, tr,
+                        k, swift_excess_peak(sig, k), tau, "near-gap",
+                        gap_distance(tr["t0"], used), m))
     _write_ledger(out_csv, rows)
     return rows
 

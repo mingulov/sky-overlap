@@ -56,6 +56,11 @@ for e in pinned["swift"]:
     h, n = sha(p)
     if h != e["sha256"] or n != e["bytes"]:
         print(f"MISMATCH {p}"); ok = False
+for e in pinned.get("clock", []):
+    p = f"{cache}/swift/{e['filename']}"
+    h, n = sha(p)
+    if h != e["sha256"] or n != e["bytes"]:
+        print(f"MISMATCH {p}"); ok = False
 sys.exit(0 if ok else 1)
 EOF
 echo "inputs verified"
@@ -100,4 +105,4 @@ echo "ALL PINNED ARTIFACTS REPRODUCED BYTE FOR BYTE"
 echo "== unit tests"
 $PY -m unittest test_overlap test_swift_apcol test_tess_apcol \
   test_joint_control test_joint_analysis test_inject test_nulls \
-  test_control test_sensitivity 2>&1 | tail -3
+  test_control test_sensitivity 2>&1 | tee "$OUT/unittest.log" | tail -3
