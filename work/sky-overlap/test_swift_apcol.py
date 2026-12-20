@@ -43,7 +43,7 @@ class ProtocolTests(unittest.TestCase):
             "aperture_pix": 10.0,
             "bkg_inner_pix": 25.0,
             "bkg_outer_pix": 45.0,
-            "search_radius_pix": 150.0,
+            "search_radius_pix": 40.0,
             "centroid_box_pix": 11,
             "sigma_thresh": 5.0,
             "min_bins": 2,
@@ -56,8 +56,9 @@ class ProtocolTests(unittest.TestCase):
     def test_clock_label_unique_and_documented(self):
         self.assertIn("Swift", sa.CLOCK)
         self.assertIn("MET", sa.CLOCK)
-        self.assertIn("TT", sa.CLOCK)
-        self.assertIn("uncorrected", sa.CLOCK)
+        self.assertIn("UTC", sa.CLOCK)
+        self.assertIn("uncalibrated", sa.CLOCK)
+        self.assertNotIn("_TT_", sa.CLOCK)
         self.assertTrue(sa.CLOCK_EPOCH_DOC)
 
     def test_obs_table_complete(self):
@@ -80,17 +81,21 @@ class ClockTests(unittest.TestCase):
         for met in (0.0, 628951796.22956, 629000000.5):
             self.assertAlmostEqual(sa.us_to_met(sa.met_to_us(met)), met, places=6)
 
-    def test_met_to_mjd_epoch(self):
-        # MET 0 == 2001-01-01T00:00:00 TT == MJD 51910.00074287037
-        self.assertAlmostEqual(sa.met_to_mjd(0.0), 51910.00074287037, places=9)
+    def test_met_to_mjd_utc_exact(self):
+        # MJD(UTC) = MJDREFI + (MET + UTCFINIT) / 86400, mission guide.
+        self.assertEqual(sa.met_to_mjd_utc(0.0, 0.0), 51910.0)
+        mjd = sa.met_to_mjd_utc(628951796.22956, -26.10584)
+        self.assertAlmostEqual(
+            mjd, 51910.0 + (628951796.22956 - 26.10584) / 86400.0,
+            places=9)
 
-    def test_met_to_mjd_known_date(self):
-        # DATE-OBS of 00095733003 is 2020-12-06T12:49:51 UTC; MET->MJD(TT)
-        # must land on 2020-12-06 (TT-UTC ~69s cannot move the day).
+    def test_met_epoch_is_utc_midnight(self):
+        # MET 0 is 2001-01-01T00:00:00 UTC, an exact integer MJD.
         import datetime
-        mjd = sa.met_to_mjd(628951796.22956)
+        mjd = sa.met_to_mjd_utc(0.0, 0.0)
         day = datetime.date(1858, 11, 17) + datetime.timedelta(days=mjd)
-        self.assertEqual((day.year, day.month, day.day), (2020, 12, 6))
+        self.assertEqual((day.year, day.month, day.day), (2001, 1, 1))
+        self.assertAlmostEqual(mjd % 1, 0.0, places=12)
 
 
 class GtiTests(unittest.TestCase):
@@ -166,14 +171,49 @@ class DetectionTests(unittest.TestCase):
 
     def test_centroid_recovers_source(self):
         t, x, y = synth_events(7, 1500.0, 0.05, flare=(700.0, 15.0, 400.0),
-                               cx=2050.0, cy=1970.0)
+                               cx=2025.0, cy=2015.0)
         cx, cy = sa.centroid_source(x, y, 2000.0, 2000.0)
-        self.assertLess(abs(cx - 2050.0), 3.0)
-        self.assertLess(abs(cy - 1970.0), 3.0)
+        self.assertLess(abs(cx - 2025.0), 3.0)
+        self.assertLess(abs(cy - 2015.0), 3.0)
+
+    def test_centroid_rejects_distant_confuser(self):
+        # A bright source 58 px from nominal (outside the 40 px search
+        # radius) must not be silently adopted: two cached files carry
+        # such a neighbor ~140 px from AP Col.
+        t, x, y = synth_events(7, 1500.0, 0.0001,
+                               flare=(700.0, 15.0, 400.0),
+                               cx=2050.0, cy=1970.0)
+        with self.assertRaises(ValueError):
+            sa.centroid_source(x, y, 2000.0, 2000.0)
 
     def test_centroid_rejects_empty_field(self):
         with self.assertRaises(ValueError):
             sa.centroid_source(np.array([]), np.array([]), 2000.0, 2000.0)
+
+    def test_gap_photons_selected_out_and_yield_no_events(self):
+        # Photons entirely in GTI gaps must not enter the light curve.
+        t, x, y = synth_events(7, 1500.0, 0.05, flare=(700.0, 15.0, 400.0))
+        q = np.zeros(len(t), dtype=np.int16)
+        kt, kx, ky = sa.select_photons(t, x, y, q, [(2000.0, 2500.0)])
+        self.assertEqual(len(kt), 0)
+        lc = sa.bin_lightcurve(kt, kx, ky, 2000.0, 2000.0,
+                               [(2000.0, 2500.0)])
+        self.assertEqual(sa.detect_events(lc), [])
+
+    def test_rejected_quality_bits_excluded(self):
+        t, x, y = synth_events(7, 1500.0, 0.05, flare=(700.0, 15.0, 400.0))
+        q = np.zeros(len(t), dtype=np.int16)
+        q[::2] = 1  # bit outside the declared accept set
+        kt, _, _ = sa.select_photons(t, x, y, q, self.GTI)
+        self.assertEqual(len(kt), int((q == 0).sum()))
+
+    def test_flare_with_only_rejected_quality_yields_no_event(self):
+        t, x, y = synth_events(7, 1500.0, 0.001, flare=(700.0, 15.0, 400.0))
+        q = np.ones(len(t), dtype=np.int16)  # nothing accepted
+        kt, kx, ky = sa.select_photons(t, x, y, q, self.GTI)
+        self.assertEqual(len(kt), 0)
+        lc = sa.bin_lightcurve(kt, kx, ky, 2000.0, 2000.0, self.GTI)
+        self.assertEqual(sa.detect_events(lc), [])
 
 
 class FragmentTests(unittest.TestCase):
@@ -264,13 +304,19 @@ class RealFileTests(unittest.TestCase):
                                 f"unexpected QUALITY values {vals}")
 
     def test_source_centroid_near_nominal(self):
+        # With TAN projection plus proper motion the prior lands ~11 px
+        # from the measured centroid on every file; 50 px flags a wrong
+        # source or a broken WCS instead of silently accepting it.
         for path in real_event_files():
             with self.subTest(path=path.name):
                 ev = sa.read_event_file(path)
-                nx, ny = sa.project_radec(91.217286, -34.559937, ev["wcs"])
-                cx, cy = sa.centroid_source(ev["x"], ev["y"], nx, ny)
-                self.assertLess(math.hypot(cx - nx, cy - ny),
-                                sa.PROTOCOL["search_radius_pix"])
+                mjd = sa.met_to_mjd_utc(ev["tstart"], ev["utcfinit"])
+                nx, ny = sa.project_radec(91.217286, -34.559937, ev["wcs"],
+                                          mjd)
+                t, x, y = sa.select_photons(ev["time"], ev["x"], ev["y"],
+                                            ev["quality"], ev["gti"])
+                cx, cy = sa.centroid_source(x, y, nx, ny)
+                self.assertLess(math.hypot(cx - nx, cy - ny), 50.0)
 
     def test_coverage_hours_positive(self):
         total = 0.0
@@ -278,6 +324,29 @@ class RealFileTests(unittest.TestCase):
             ev = sa.read_event_file(path)
             total += sum(b - a for a, b in ev["gti"])
         self.assertGreater(total, 0.0)
+
+    def test_utcfinit_matches_caldb_clock_file(self):
+        # The per-file UTCFINIT correction must agree with the mission
+        # CALDB clock file (swclockcor, 10 us accuracy) at file start.
+        # Formula: UTCF = -(C0 + C1*x + C2*x^2) us, x = days since TSTART.
+        # (DATE-OBS is NOT used: it applies leap seconds only and sits
+        # ~17-21 s off the corrected scale on these files.)
+        from astropy.io import fits
+        cal = sorted(CACHE.glob("swclockcor*.fits"))
+        if not cal:
+            self.skipTest("no cached CALDB clock file")
+        d = fits.open(cal[-1])["CLOCK_CORRECT"].data
+        for path in real_event_files():
+            with self.subTest(path=path.name):
+                ev = sa.read_event_file(path)
+                met = ev["tstart"]
+                i = int(np.searchsorted(d["TSTART"], met, side="right")) - 1
+                self.assertGreaterEqual(met, d["TSTART"][i])
+                self.assertLessEqual(met, d["TSTOP"][i])
+                x = (met - d["TSTART"][i]) / 86400.0
+                utcf = -(d["C0"][i] + d["C1"][i] * x
+                         + d["C2"][i] * x * x) * 1e-6
+                self.assertLess(abs(utcf - ev["utcfinit"]), 0.05)
 
 
 class ComparisonTests(unittest.TestCase):
@@ -301,10 +370,12 @@ class ComparisonTests(unittest.TestCase):
 
     @unittest.skipUnless(HAS_ASTROPY, "astropy not installed")
     def test_bjd_correction_bounded(self):
-        bjd = sa.met_to_bjd_tdb(np.array([628951796.22956]))
-        jd_geo = sa.met_to_mjd(628951796.22956) + 2400000.5
-        self.assertLess(abs(float(bjd[0]) - jd_geo) * 86400, 600.0)
-        bjd2 = sa.met_to_bjd_tdb(np.array([628951796.22956 + 86400.0]))
+        bjd = sa.met_to_bjd_tdb(np.array([628951796.22956]), -26.10584)
+        jd_utc = sa.met_to_mjd_utc(628951796.22956, -26.10584) + 2400000.5
+        # UTC->TDB (~69 s) plus barycentric light travel (< 500 s).
+        self.assertLess(abs(float(bjd[0]) - jd_utc) * 86400, 600.0)
+        bjd2 = sa.met_to_bjd_tdb(np.array([628951796.22956 + 86400.0]),
+                                 -26.10584)
         self.assertAlmostEqual(float(bjd2[0] - bjd[0]), 1.0, places=4)
 
     def test_load_reference(self):
@@ -328,6 +399,9 @@ class PipelineTests(unittest.TestCase):
         ev.header["TIMESYS"] = "TT"
         ev.header["OBS_ID"] = "00000000000"
         ev.header["DEADC"] = 1.0
+        ev.header["CLOCKAPP"] = False
+        ev.header["UTCFINIT"] = -22.0
+        ev.header["MJDREFI"] = 51910.0
         ev.header["TSTART"] = gti[0][0]
         ev.header["TSTOP"] = gti[-1][1]
         ev.header["DATE-OBS"] = "2020-12-06T12:49:51"
@@ -370,6 +444,22 @@ class PipelineTests(unittest.TestCase):
             self.assertEqual(summary["n_files"], 1)
             self.assertEqual(len(summary["derived"]), 1)
             build(tmp / "events.csv", tmp / "coverage.csv", tmp / "index")
+
+    def test_missing_stdgti_raises_clear_error(self):
+        from astropy.io import fits
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "nogti.evt"
+            z = np.zeros(10, dtype=np.int16)
+            cols = [fits.Column(name="TIME", format="1D",
+                                array=np.arange(10, dtype=float)),
+                    fits.Column(name="X", format="1I", array=z),
+                    fits.Column(name="Y", format="1I", array=z),
+                    fits.Column(name="QUALITY", format="1I", array=z)]
+            ev = fits.BinTableHDU.from_columns(cols, name="EVENTS")
+            ev.header["UTCFINIT"] = -22.0
+            fits.HDUList([fits.PrimaryHDU(), ev]).writeto(path)
+            with self.assertRaisesRegex(ValueError, "no STDGTI"):
+                sa.read_event_file(path)
 
 
 if __name__ == "__main__":

@@ -7,8 +7,10 @@ binning the event lists with the fixed protocol below.
 Detection protocol (declared a priori; do not retune against published rows):
   * 10 s bins; counts in a 10 sky-pixel (~5 arcsec) aperture around the source
     centroid; background from a 25-45 pixel annulus scaled by area.
-  * Source centroid: brightest coarsely-binned peak within 150 pixels of the
-    WCS-projected catalog position, refined in an 11x11 box.
+  * Source centroid: brightest coarsely-binned peak within 40 pixels of the
+    TAN-projected, proper-motion-propagated catalog position, refined in
+    an 11x11 box. (The radius matches the demonstrated ~11 px prior
+    accuracy; 150 px admits a comparably bright neighbor ~140 px away.)
   * Bins kept only with >=50% GTI overlap; livetime = overlap x DEADC header.
   * Quiescent rate q = median bin rate over the observation.
   * Candidate bin: rate > q + 5*sigma, sigma from Poisson variance of the
@@ -21,11 +23,17 @@ Detection protocol (declared a priori; do not retune against published rows):
     published row when onsets agree within 300 s. This tolerance is fixed
     here, before any comparison.
 
-Clock: native Swift MET (seconds, TT) is kept as integer microseconds from
-the MET epoch. MET 0 == 2001-01-01T00:00:00 TT == MJD 51910.00074287037.
-BJD(TDB) values used only for the published-table comparison assume a
-geocenter observer (Swift's ~600 km orbit adds up to ~2 ms of light-travel
-error); the archived fragments keep uncorrected spacecraft ticks.
+Clock: native Swift MET (seconds, uncorrected spacecraft clock) is kept as
+integer microseconds from the MET epoch. MET 0 == 2001-01-01T00:00:00 UTC
+== MJD(TT) 51910.00074287037. The archived fragments keep these
+uncalibrated spacecraft ticks.
+BJD(TDB) values used only for the published-table comparison apply the
+per-file UTCFINIT clock correction (MJD(UTC) = MJDREFI + (MET+UTCFINIT)
+/ 86400, per the mission timing guide), convert UTC to TT/TDB, then add
+barycentric light travel for a geocenter observer (Swift's ~600 km orbit
+adds up to ~2 ms of light-travel error). Residual: UTCF drift within a
+file plus the MOC alignment tolerance; in-file drift is bounded below by
+the observed ~0.01 s/day file-to-file UTCFINIT variation.
 
 No HEASoft is required: pure-Python binning on astropy-read event lists.
 """
@@ -42,15 +50,20 @@ STREAM_PEAK = "Swift_UVOT_um2_peak"
 STREAM_END = "Swift_UVOT_um2_end"
 STREAMS = (STREAM_ONSET, STREAM_PEAK, STREAM_END)
 
-CLOCK = "Swift_MET_us_since_2001-01-01T00:00:00_TT_spacecraft_uncorrected"
+CLOCK = "Swift_MET_us_since_2001-01-01T00:00:00_UTC_spacecraft_uncalibrated"
 CLOCK_EPOCH_DOC = (
-    "Swift MET seconds (TT) x 1e6 as int64; MET 0 = 2001-01-01T00:00:00 TT = "
-    "MJD 51910.00074287037. Spacecraft clock, no barycentric correction."
+    "Swift MET seconds (uncorrected spacecraft clock) x 1e6 as int64; "
+    "MET 0 = 2001-01-01T00:00:00 UTC = MJD(TT) 51910.00074287037. "
+    "Uncalibrated spacecraft ticks; MJDREF applies to UTCF-corrected times."
 )
 
-MJDREF = 51910.00074287037  # Swift MET epoch (TT), from event-file headers
+MJDREFI = 51910.0  # Integer part of the Swift MET epoch (UTC midnight)
 APCOL_RA = 91.217286
 APCOL_DEC = -34.559937
+# J2000 coordinates above; proper motion from a Gaia DR3 cone match
+# (G=11.11, 5.5" away, epoch 2016.0). pmra is pm_ra_cosdec.
+APCOL_PMRA = 25.79  # mas/yr, cos-dec applied
+APCOL_PMDEC = 343.02  # mas/yr
 
 # Declared detection protocol. Frozen by test_protocol_frozen.
 PROTOCOL = {
@@ -58,7 +71,7 @@ PROTOCOL = {
     "aperture_pix": 10.0,
     "bkg_inner_pix": 25.0,
     "bkg_outer_pix": 45.0,
-    "search_radius_pix": 150.0,
+    "search_radius_pix": 40.0,
     "centroid_box_pix": 11,
     "sigma_thresh": 5.0,
     "min_bins": 2,
@@ -110,21 +123,27 @@ def us_to_met(us):
     return int(us) / 1_000_000
 
 
-def met_to_mjd(met):
-    """MET seconds (TT) to MJD(TT) by the fixed epoch offset."""
-    return MJDREF + np.asarray(met, dtype=np.float64) / 86400.0
+def met_to_mjd_utc(met, utcfinit):
+    """Uncorrected MET seconds to MJD(UTC) via the per-file UTCFINIT.
+
+    MJD(UTC) = MJDREFI + (MET + UTCFINIT) / 86400, per the mission timing
+    guide. Requires CLOCKAPP == False files (verified per file).
+    """
+    return MJDREFI + (np.asarray(met, dtype=np.float64) + float(utcfinit)) / 86400.0
 
 
-def met_to_bjd_tdb(met, ra_deg=APCOL_RA, dec_deg=APCOL_DEC):
+def met_to_bjd_tdb(met, utcfinit, ra_deg=APCOL_RA, dec_deg=APCOL_DEC):
     """MET to BJD(TDB) for report comparison only.
 
-    Geocenter approximation: Swift's orbit adds up to ~2 ms of light-travel
-    error, negligible against the 300 s match tolerance.
+    Applies the UTCFINIT clock correction, converts UTC to TDB exactly
+    (leap seconds included), then adds barycentric light travel for a
+    geocenter observer (Swift's orbit adds up to ~2 ms of light-travel
+    error, negligible against the 300 s match tolerance).
     """
     from astropy.coordinates import EarthLocation, SkyCoord
     from astropy.time import Time
     import astropy.units as u
-    t = Time(met_to_mjd(met), format="mjd", scale="tt",
+    t = Time(met_to_mjd_utc(met, utcfinit), format="mjd", scale="utc",
              location=EarthLocation(x=0 * u.m, y=0 * u.m, z=0 * u.m))
     coord = SkyCoord(ra_deg, dec_deg, unit="deg", frame="icrs")
     ltt = t.light_travel_time(coord, kind="barycentric")
@@ -149,11 +168,31 @@ def gti_to_coverage_rows(gti, target, stream, clock):
             for a, b in merge_gti(gti)]
 
 
-def project_radec(ra_deg, dec_deg, wcs):
-    """Linear TAN projection to sky pixels (fine near the field center)."""
-    x = wcs["crpix_x"] + (ra_deg - wcs["crval_x"]) / wcs["cdelt_x"]
-    y = wcs["crpix_y"] + (dec_deg - wcs["crval_y"]) / wcs["cdelt_y"]
-    return x, y
+def project_radec(ra_deg, dec_deg, wcs, mjd_utc):
+    """TAN-project the proper-motion-propagated position to sky pixels.
+
+    Coordinates are J2000; they are propagated to the observation epoch
+    with the Gaia proper motion before a real RA/DEC TAN transform
+    (needs astropy). Residuals against measured centroids stay ~11 px
+    on all 25 files; larger values indicate a wrong source or WCS.
+    """
+    from astropy.coordinates import SkyCoord
+    from astropy.time import Time
+    import astropy.units as u
+    from astropy.wcs import WCS
+    sc = SkyCoord(ra_deg, dec_deg, unit="deg", frame="icrs",
+                  pm_ra_cosdec=APCOL_PMRA * u.mas / u.yr,
+                  pm_dec=APCOL_PMDEC * u.mas / u.yr,
+                  obstime=Time(2000.0, format="decimalyear"))
+    now = sc.apply_space_motion(
+        new_obstime=Time(mjd_utc, format="mjd", scale="utc"))
+    w = WCS(naxis=2)
+    w.wcs.crpix = [wcs["crpix_x"], wcs["crpix_y"]]
+    w.wcs.crval = [wcs["crval_x"], wcs["crval_y"]]
+    w.wcs.cdelt = [wcs["cdelt_x"], wcs["cdelt_y"]]
+    w.wcs.ctype = ["RA---TAN", "DEC--TAN"]
+    x, y = w.all_world2pix([[now.ra.deg, now.dec.deg]], 0)[0]
+    return float(x), float(y)
 
 
 def centroid_source(x, y, nom_x, nom_y, search_r=None, box=None):
@@ -258,12 +297,29 @@ def detect_events(lc):
 
 
 def read_event_file(path):
-    """Read TIME/X/Y/QUALITY, GTIs and header metadata (needs astropy)."""
+    """Read TIME/X/Y/QUALITY, GTIs and header metadata (needs astropy).
+
+    Fails closed on unexpected clock or GTI layout: requires CLOCKAPP ==
+    False with a UTCFINIT correction, matching MJDREFI, and a STDGTI
+    extension (records which GTI source was used).
+    """
     from astropy.io import fits
     with fits.open(path) as f:
         ev = f["EVENTS"].data
         hdr = f["EVENTS"].header
-        gti_hdu = f["STDGTI"].data if "STDGTI" in f else f["GTI1"].data
+        if hdr.get("CLOCKAPP", False):
+            raise ValueError(f"{path}: CLOCKAPP is set; pipeline implements "
+                             "the uncorrected-clock path only")
+        if "UTCFINIT" not in hdr:
+            raise ValueError(f"{path}: missing UTCFINIT clock correction")
+        if float(hdr.get("MJDREFI", MJDREFI)) != MJDREFI:
+            raise ValueError(f"{path}: unexpected MJDREFI "
+                             f"{hdr.get('MJDREFI')}")
+        if "STDGTI" in f:
+            gti_hdu, gti_source = f["STDGTI"].data, "STDGTI"
+        else:
+            names = [h.name for h in f]
+            raise ValueError(f"{path}: no STDGTI extension (have {names})")
         time = np.asarray(ev["TIME"], dtype=np.float64)
         x = np.asarray(ev["X"], dtype=np.float64)
         y = np.asarray(ev["Y"], dtype=np.float64)
@@ -272,15 +328,41 @@ def read_event_file(path):
                zip(gti_hdu["START"], gti_hdu["STOP"])]
         return {
             "time": time, "x": x, "y": y, "quality": quality, "gti": gti,
+            "gti_source": gti_source,
             "filter": hdr.get("FILTER"), "timesys": hdr.get("TIMESYS"),
             "obsid": str(hdr.get("OBS_ID")).strip(),
             "deadc": float(hdr.get("DEADC", 1.0)),
+            "clockapp": bool(hdr.get("CLOCKAPP", False)),
+            "utcfinit": float(hdr["UTCFINIT"]),
             "tstart": float(hdr.get("TSTART")), "tstop": float(hdr.get("TSTOP")),
             "date_obs": hdr.get("DATE-OBS"),
             "wcs": {"crpix_x": hdr["TCRPX6"], "crval_x": hdr["TCRVL6"],
                     "cdelt_x": hdr["TCDLT6"], "crpix_y": hdr["TCRPX7"],
                     "crval_y": hdr["TCRVL7"], "cdelt_y": hdr["TCDLT7"]},
         }
+
+
+def photon_inside_gti(t, gti):
+    """Boolean mask of photon times inside the merged GTI union."""
+    t = np.asarray(t, dtype=np.float64)
+    inside = np.zeros(t.shape, dtype=bool)
+    for a, b in merge_gti(gti):
+        inside |= (t >= a) & (t < b)
+    return inside
+
+
+def select_photons(time, x, y, quality, gti):
+    """Keep photons with accepted quality bits inside the GTI union.
+
+    Both conditions are required: the declared quality set bounds detector
+    artifacts and the GTI union bounds usable time. Coverage fragments
+    describe exactly the kept population.
+    """
+    time = np.asarray(time, dtype=np.float64)
+    ok = (np.isin(np.asarray(quality), PROTOCOL["quality_accept"])
+          & photon_inside_gti(time, gti))
+    return (time[ok], np.asarray(x, dtype=np.float64)[ok],
+            np.asarray(y, dtype=np.float64)[ok])
 
 
 def write_fragments(events, gti, events_csv, coverage_csv):
@@ -340,29 +422,47 @@ def match_report(derived, ref, tol_s=None):
 
 
 def process_file(path, ra_deg=APCOL_RA, dec_deg=APCOL_DEC):
-    """Full per-file reduction: centroid, light curve, events (needs astropy)."""
+    """Full per-file reduction: centroid, light curve, events (needs astropy).
+
+    Only accepted-quality photons inside the GTI union enter centroiding
+    and binning. BJD values apply the per-file UTCFINIT clock correction.
+    """
     ev = read_event_file(path)
-    nx, ny = project_radec(ra_deg, dec_deg, ev["wcs"])
-    cx, cy = centroid_source(ev["x"], ev["y"], nx, ny)
-    lc = bin_lightcurve(ev["time"], ev["x"], ev["y"], cx, cy, ev["gti"],
-                        deadc=ev["deadc"])
+    t, x, y = select_photons(ev["time"], ev["x"], ev["y"], ev["quality"],
+                             ev["gti"])
+    mjd = met_to_mjd_utc(ev["tstart"], ev["utcfinit"])
+    nx, ny = project_radec(ra_deg, dec_deg, ev["wcs"], mjd)
+    cx, cy = centroid_source(x, y, nx, ny)
+    lc = bin_lightcurve(t, x, y, cx, cy, ev["gti"], deadc=ev["deadc"])
     events = detect_events(lc)
     if events:
-        bjd = met_to_bjd_tdb([e["onset_met"] for e in events])
+        bjd = met_to_bjd_tdb([e["onset_met"] for e in events],
+                             ev["utcfinit"], ra_deg, dec_deg)
         for e, b in zip(events, bjd):
             e["onset_bjd"] = float(b)
-            e["peak_bjd"] = float(met_to_bjd_tdb(e["peak_met"]))
-            e["end_bjd"] = float(met_to_bjd_tdb(e["end_met"]))
+            e["peak_bjd"] = float(met_to_bjd_tdb(e["peak_met"],
+                                                ev["utcfinit"],
+                                                ra_deg, dec_deg))
+            e["end_bjd"] = float(met_to_bjd_tdb(e["end_met"], ev["utcfinit"],
+                                               ra_deg, dec_deg))
     vals, counts = np.unique(ev["quality"], return_counts=True)
     return {"obsid": ev["obsid"], "gti": merge_gti(ev["gti"]),
+            "gti_source": ev["gti_source"],
             "centroid": (cx, cy), "nominal": (nx, ny),
             "quiescent": lc["quiescent"], "events": events,
             "quality_counts": dict(zip(vals.tolist(), counts.tolist())),
+            "n_photons": len(ev["time"]), "n_kept": len(t),
+            "clockapp": ev["clockapp"], "utcfinit": ev["utcfinit"],
             "exposure_s": sum(b - a for a, b in merge_gti(ev["gti"]))}
 
 
 def run_pipeline(cache_dir, events_csv, coverage_csv):
-    """Reduce every cached event file; write builder-ready fragments."""
+    """Reduce every cached event file; write builder-ready fragments.
+
+    Also writes a small BJD sidecar next to events_csv carrying the
+    corrected onset/peak/end times and per-file UTCFINIT used for the
+    published comparison and joint windows.
+    """
     files = sorted(Path(cache_dir).glob("*.evt*"))
     if not files:
         raise ValueError(f"no event files in {cache_dir}")
@@ -374,6 +474,8 @@ def run_pipeline(cache_dir, events_csv, coverage_csv):
         for n, e in enumerate(res["events"], 1):
             base = f"sw_{res['obsid']}_{n:02d}"
             derived.append({"event_id": base + "_onset",
+                            "obsid": res["obsid"],
+                            "utcfinit": res["utcfinit"],
                             "onset_bjd": e["onset_bjd"], **e})
             rows.append({"event_id": base + "_onset",
                          "start_met": e["onset_met"], "stream": STREAM_ONSET})
@@ -382,25 +484,69 @@ def run_pipeline(cache_dir, events_csv, coverage_csv):
             rows.append({"event_id": base + "_end",
                          "start_met": e["end_met"], "stream": STREAM_END})
     write_fragments(rows, gti_all, events_csv, coverage_csv)
+    sidecar = Path(events_csv).with_name(
+        Path(events_csv).stem + "_bjd.csv")
+    with open(sidecar, "w", newline="") as f:
+        w = csv.writer(f, lineterminator="\n")
+        w.writerow(["event_id", "obsid", "utcfinit_s", "onset_met",
+                    "peak_met", "end_met", "onset_bjd", "peak_bjd",
+                    "end_bjd"])
+        for d in derived:
+            w.writerow([d["event_id"], d["obsid"], d["utcfinit"],
+                        d["onset_met"], d["peak_met"], d["end_met"],
+                        d["onset_bjd"], d["peak_bjd"], d["end_bjd"]])
     return {"n_files": len(files), "derived": derived, "per_obs": per_obs,
+            "bjd_sidecar": str(sidecar),
             "coverage_s": sum(b - a for a, b in merge_gti(gti_all))}
 
 
 def download_url(url, dest):
-    """Fetch a URL to dest, returning the manifest entry (URL, bytes, sha256)."""
+    """Fetch a URL to dest, returning the manifest entry (URL, bytes, sha256).
+
+    Writes to a temporary name and renames only after the full checksum is
+    known, so an interrupted file is never mistaken for a complete cache.
+    """
+    import os
+    import tempfile
     dest = Path(dest)
     dest.parent.mkdir(parents=True, exist_ok=True)
     h = hashlib.sha256()
     nbytes = 0
-    with urllib.request.urlopen(url) as src, open(dest, "wb") as out:
-        while True:
-            block = src.read(1 << 20)
-            if not block:
-                break
-            h.update(block)
-            nbytes += len(block)
-            out.write(block)
+    fd, tmp = tempfile.mkstemp(dir=dest.parent, prefix=dest.name + ".part")
+    try:
+        with urllib.request.urlopen(url, timeout=600) as src, \
+                open(fd, "wb") as out:
+            while True:
+                block = src.read(1 << 20)
+                if not block:
+                    break
+                h.update(block)
+                nbytes += len(block)
+                out.write(block)
+        os.replace(tmp, dest)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
     return {"url": url, "bytes": nbytes, "sha256": h.hexdigest()}
+
+
+def download_all(cache_dir):
+    """Fetch every OBS event file; write manifest.json; return entries."""
+    import json
+    cache_dir = Path(cache_dir)
+    manifest = []
+    for o in OBS:
+        rec = download_obs(o["obsid"], cache_dir)
+        manifest.append({"obsid": o["obsid"], "url": rec["url"],
+                         "bytes": rec["bytes"], "sha256": rec["sha256"],
+                         "cached": rec["cached"]})
+    with open(cache_dir / "manifest.json", "w") as f:
+        json.dump(manifest, f, indent=2)
+        f.write("\n")
+    return manifest
 
 
 def download_obs(obsid, cache_dir):
