@@ -1,0 +1,40 @@
+{
+  "target": "TRAPPIST-1 b-c link blockage",
+  "k2_campaign12": {
+    "query": "Observations.query_object radius 0.005 deg; K2 rows incl. both EPIC masks, long+short cadence",
+    "files": {
+      "ktwo200164267-c12_llc.fits": {"bytes": 417600, "sha256": "77e5a7d967f4e83c928dba14d0768871ee60bffda7afeaf0fbf68a3c9b682bc0"},
+      "ktwo200164267-c12_slc.fits": {"bytes": 11615040, "sha256": "20345bc53ab97962fe2ae8b3defa0a031eb2fee714479f3a87616204cf2b525b"},
+      "ktwo246199087-c12_llc.fits": {"bytes": 417600, "sha256": "95623aa89d4e799004bf967005647305f126bed2c26dee3cef78cdd79aecee32"},
+      "ktwo246199087-c12_slc.fits": {"bytes": 11615040, "sha256": "4965cee0b084196f5ec6b46b6951223963d6a1091a7eef42422f3a1607d11448"}
+    },
+    "bytes_total": 24065280,
+    "url_prefix": "https://mast.stsci.edu/api/v0.1/Download/file?uri=mast:K2/url/missions/k2/lightcurves/",
+    "time_span_bkjd": [2905.367, 2984.274],
+    "span_days": 78.9,
+    "cadences": {"long": "3599/3862 finite", "short": "107970/115860 finite"},
+    "note": "Both EPIC masks show identical cadence counts; treat as one observation per plan (shared pixels)."
+  },
+  "orbits": {
+    "repo": "ericagol/TRAPPIST1_Spitzer (master, anonymous)",
+    "elements_file": "data/elements_noprior_students.txt",
+    "planet_b": {"period_d": 1.5108213441174134, "t0": 7257.55048441553},
+    "planet_c": {"period_d": 2.421950583840937, "t0": 7258.587230338007},
+    "t0_frame": "BJD-2450000 (verify against GettingStarted/paper before use)",
+    "posterior_chain": "data/T1_photdyn_chain_noprior_short.txt (3.7 MB)",
+    "transit_timings": "data/T1_timings_20191203.txt"
+  },
+  "scale_estimate": {
+    "synodic_period_d": 4.016,
+    "blockage_h_per_cycle": 2.55,
+    "source": "brief formula with Agol et al. values; verified consistent with elements periods",
+    "clearances_in_c12": "~19-20 cycles x 2.55 h = ~49 h of blockage windows before quality cuts",
+    "caveats": [
+      "Exact windows need N-body propagation or linear ephemeris with TTV envelopes plus orbital-plane uncertainty; elements epoch is 2015, C12 is late 2016.",
+      "SAP_QUALITY not yet assessed; ~93% finite cadences is an upper bound on usable coverage.",
+      "Flux columns not opened for burst analysis (coverage scoping only)."
+    ]
+  },
+  "future_confirmation": "MAST shows TESS (3 rows), JWST (272), SWIFT (21), K2 C19 holdings for later independent tests.",
+  "next_step_out_of_scope": "TRAPPIST adapter implementation (windows from propagated ephemeris, K2 ingestion, burst statistic, controls)."
+}
