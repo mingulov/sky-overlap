@@ -7,6 +7,15 @@ from pathlib import Path
 
 import joint_control as jc
 
+HERE = Path(__file__).parent
+
+try:
+    from astropy.io import fits  # noqa: F401
+
+    HAS_ASTROPY = True
+except ImportError:
+    HAS_ASTROPY = False
+
 
 def write_csv(path, header, rows):
     with open(path, "w", newline="") as f:
@@ -67,6 +76,40 @@ class CrossCheckTests(unittest.TestCase):
             write_csv(tmp / "weird.csv", ["event_id"], [])
             with self.assertRaises(ValueError):
                 run_main(tmp / "weird.csv", tmp / "w.csv")
+
+    def test_duplicate_sidecar_id_raises(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            write_csv(tmp / "events_swift.csv",
+                      ["target", "stream", "clock", "event_id", "start_us"],
+                      EVENTS)
+            write_csv(tmp / "events_swift_bjd.csv",
+                      ["event_id", "obsid", "utcfinit_s", "onset_met",
+                       "peak_met", "end_met", "onset_bjd", "peak_bjd",
+                       "end_bjd"], SIDECAR + SIDECAR)
+            with self.assertRaises(ValueError):
+                run_main(tmp / "events_swift_bjd.csv", tmp / "w.csv")
+
+
+class CommittedTests(unittest.TestCase):
+    def test_committed_windows_rebuild_byte_identical(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "w.csv"
+            run_main(HERE / "events_swift_bjd.csv", out)
+            self.assertEqual(out.read_bytes(),
+                             (HERE / "joint_windows.csv").read_bytes())
+
+    @unittest.skipUnless(HAS_ASTROPY, "astropy not installed")
+    def test_committed_sidecar_bjds_recompute(self):
+        import numpy as np
+        import swift_apcol as sa
+        with open(HERE / "events_swift_bjd.csv", newline="") as f:
+            for row in csv.DictReader(f):
+                bjd = sa.met_to_bjd_tdb(
+                    np.array([float(row["onset_met"])]),
+                    float(row["utcfinit_s"]))[0]
+                self.assertLess(abs(bjd - float(row["onset_bjd"])), 1e-9,
+                                row["event_id"])
 
 
 if __name__ == "__main__":

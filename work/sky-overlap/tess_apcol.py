@@ -86,6 +86,36 @@ def sha256_of(path):
     return h.hexdigest()
 
 
+def _manifest_entry(cache_dir, filename):
+    """Expected download record from a previous manifest, or None."""
+    try:
+        with open(Path(cache_dir) / "manifest.json") as f:
+            manifest = json.load(f)
+    except (OSError, ValueError):
+        return None
+    for m in manifest.get("files", []):
+        if m.get("filename") == filename:
+            return m
+    return None
+
+
+def _cache_matches_manifest(dest, url, cache_dir):
+    """True when the cached file agrees with the previous manifest.
+
+    A missing manifest (or entry) keeps the old accept behavior; a
+    present entry with a different URL, size or sha256 forces a
+    re-download instead of trusting a stale file.
+    """
+    expected = _manifest_entry(cache_dir, dest.name)
+    if expected is None:
+        return True
+    if expected.get("url") != url:
+        return False
+    if dest.stat().st_size != expected.get("bytes"):
+        return False
+    return sha256_of(dest) == expected.get("sha256")
+
+
 def download_needed(scope_path, cache_dir):
     """Fetch the SPOC files named in the scope manifest (anonymous MAST
     download) and write a manifest of URL, bytes, sha256. Returns it."""
@@ -99,7 +129,8 @@ def download_needed(scope_path, cache_dir):
         filename = needed[key]
         url = MAST_DOWNLOAD + filename
         dest = cache_dir / filename
-        if not dest.exists():
+        if not dest.exists() or not _cache_matches_manifest(dest, url,
+                                                             cache_dir):
             import os
             import tempfile
             req = urllib.request.Request(url, headers={"User-Agent":
@@ -114,6 +145,8 @@ def download_needed(scope_path, cache_dir):
                         if not block:
                             break
                         out.write(block)
+                    out.flush()
+                    os.fsync(out.fileno())
                 os.replace(tmp, dest)
             except BaseException:
                 try:
@@ -125,11 +158,21 @@ def download_needed(scope_path, cache_dir):
                  "bytes": dest.stat().st_size, "sha256": sha256_of(dest)}
         manifest["files"].append(entry)
     import os
-    tmp = cache_dir / "manifest.json.tmp"
-    with open(tmp, "w") as f:
-        json.dump(manifest, f, indent=2)
-        f.write("\n")
-    os.replace(tmp, cache_dir / "manifest.json")
+    import tempfile
+    fd, tmp = tempfile.mkstemp(dir=cache_dir, prefix="manifest.json.part")
+    try:
+        with open(fd, "w") as f:
+            json.dump(manifest, f, indent=2)
+            f.write("\n")
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, cache_dir / "manifest.json")
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
     return manifest
 
 
@@ -156,16 +199,22 @@ def read_lightcurve(path):
     if timepixr is None or abs(float(timepixr) - 0.5) > 1e-9:
         raise ValueError(f"{path}: unexpected TIMEPIXR {timepixr!r}; "
                          "pipeline implements the mid-cadence convention")
-    if timedel_days is None:
-        raise ValueError(f"{path}: missing TIMEDEL; bin edges need it")
+    if timedel_days is None or not float(timedel_days) > 0:
+        raise ValueError(f"{path}: bad TIMEDEL {timedel_days!r}; bin edges "
+                         "need a positive exposure")
+    if timesys != "TDB" or timeref != "SOLARSYSTEM":
+        raise ValueError(f"{path}: unexpected TIMESYS/TIMEREF "
+                         f"{timesys!r}/{timeref!r}; pipeline implements "
+                         "TDB/SOLARSYSTEM (BTJD) only")
     dt = np.diff(time[np.isfinite(time)])
     dt = dt[dt > 0]
     cadence_sec = float(np.median(dt)) * 86400.0 if len(dt) else float("nan")
-    if timedel_days is not None and np.isfinite(cadence_sec):
-        expect = float(timedel_days) * 86400.0
-        if abs(cadence_sec - expect) / expect > 0.01:
-            raise ValueError(f"{path}: median cadence {cadence_sec:.3f}s "
-                             f"disagrees with TIMEDEL {expect:.3f}s")
+    if not np.isfinite(cadence_sec):
+        raise ValueError(f"{path}: cannot determine cadence from TIME column")
+    expect = float(timedel_days) * 86400.0
+    if abs(cadence_sec - expect) / expect > 0.01:
+        raise ValueError(f"{path}: median cadence {cadence_sec:.3f}s "
+                         f"disagrees with TIMEDEL {expect:.3f}s")
     return {"time": time, "flux": flux, "quality": quality,
             "cadence_sec": cadence_sec, "ticid": ticid,
             "timepixr": 0.5, "timedel_days": timedel_days,

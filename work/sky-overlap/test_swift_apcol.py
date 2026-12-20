@@ -6,6 +6,7 @@ on a bare interpreter.
 """
 import csv
 import hashlib
+import json
 import math
 import os
 import tempfile
@@ -281,6 +282,57 @@ class FragmentTests(unittest.TestCase):
             self.assertEqual(entry["sha256"], hashlib.sha256(b"x" * 1000).hexdigest())
             self.assertTrue(dest.exists())
 
+    def test_project_radec_rejects_foreign_keys(self):
+        # The check runs before the astropy imports, so no gate needed.
+        good = {"crpix_x": 0.0, "crval_x": 0.0, "cdelt_x": 1.0,
+                "crpix_y": 0.0, "crval_y": 0.0, "cdelt_y": 1.0}
+        bad = dict(good, crota_deg=5.0)
+        with self.assertRaisesRegex(ValueError, "unrotated-TAN"):
+            sa.project_radec(0.0, 0.0, bad, 59000.0)
+
+    def test_stale_cache_redownloads(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            src = tmp / "src"
+            src.mkdir()
+            (src / "f.evt").write_bytes(b"real-bytes")
+            cache = tmp / "cache"
+            cache.mkdir()
+            (cache / "f.evt").write_bytes(b"stale-byte")
+            url = (src / "f.evt").as_uri()
+            h = hashlib.sha256(b"real-bytes").hexdigest()
+            (cache / "manifest.json").write_text(json.dumps(
+                [{"obsid": "test", "url": url, "bytes": 10, "sha256": h,
+                  "cached": False}]))
+            orig, sa.OBS = sa.OBS, [{"obsid": "test", "filename": "f.evt",
+                                     "url": url}]
+            try:
+                rec = sa.download_obs("test", cache)
+            finally:
+                sa.OBS = orig
+            self.assertFalse(rec["cached"])
+            self.assertEqual((cache / "f.evt").read_bytes(), b"real-bytes")
+
+    def test_matching_cache_accepted_without_download(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            cache = tmp / "cache"
+            cache.mkdir()
+            (cache / "f.evt").write_bytes(b"real-bytes")
+            url = "file:///nonexistent-sky-overlap-probe/f.evt"
+            h = hashlib.sha256(b"real-bytes").hexdigest()
+            (cache / "manifest.json").write_text(json.dumps(
+                [{"obsid": "test", "url": url, "bytes": 10, "sha256": h,
+                  "cached": True}]))
+            orig, sa.OBS = sa.OBS, [{"obsid": "test", "filename": "f.evt",
+                                     "url": url}]
+            try:
+                rec = sa.download_obs("test", cache)
+            finally:
+                sa.OBS = orig
+            # Would raise URLError if a download were attempted.
+            self.assertTrue(rec["cached"])
+
 
 @unittest.skipUnless(HAS_ASTROPY, "astropy not installed")
 class RealFileTests(unittest.TestCase):
@@ -334,8 +386,9 @@ class RealFileTests(unittest.TestCase):
 
     def test_utcfinit_matches_caldb_clock_file(self):
         # The per-file UTCFINIT correction must agree with the mission
-        # CALDB clock file (swclockcor, 10 us accuracy) at file start.
-        # Formula: UTCF = -(C0 + C1*x + C2*x^2) us, x = days since TSTART.
+        # CALDB clock file (swclockcor, 10 us accuracy) at file start
+        # and end. Formula: UTCF = -(C0 + C1*x + C2*x^2) us,
+        # x = days since TSTART.
         # (DATE-OBS is NOT used: it applies leap seconds only and sits
         # ~17-21 s off the corrected scale on these files.)
         from astropy.io import fits
@@ -346,14 +399,19 @@ class RealFileTests(unittest.TestCase):
         for path in real_event_files():
             with self.subTest(path=path.name):
                 ev = sa.read_event_file(path)
-                met = ev["tstart"]
-                i = int(np.searchsorted(d["TSTART"], met, side="right")) - 1
-                self.assertGreaterEqual(met, d["TSTART"][i])
-                self.assertLessEqual(met, d["TSTOP"][i])
-                x = (met - d["TSTART"][i]) / 86400.0
-                utcf = -(d["C0"][i] + d["C1"][i] * x
-                         + d["C2"][i] * x * x) * 1e-6
-                self.assertLess(abs(utcf - ev["utcfinit"]), 0.05)
+                utcfs = []
+                for met in (ev["tstart"], ev["tstop"]):
+                    i = int(np.searchsorted(d["TSTART"], met,
+                                            side="right")) - 1
+                    self.assertGreaterEqual(met, d["TSTART"][i])
+                    self.assertLessEqual(met, d["TSTOP"][i])
+                    x = (met - d["TSTART"][i]) / 86400.0
+                    utcf = -(d["C0"][i] + d["C1"][i] * x
+                             + d["C2"][i] * x * x) * 1e-6
+                    utcfs.append(utcf)
+                    self.assertLess(abs(utcf - ev["utcfinit"]), 0.05)
+                # In-file drift (measured <= 2.4 ms on these files).
+                self.assertLess(abs(utcfs[1] - utcfs[0]), 0.01)
 
 
 class ComparisonTests(unittest.TestCase):
@@ -409,6 +467,7 @@ class PipelineTests(unittest.TestCase):
         ev.header["CLOCKAPP"] = False
         ev.header["UTCFINIT"] = -22.0
         ev.header["MJDREFI"] = 51910.0
+        ev.header["MJDREFF"] = 0.00074287037
         ev.header["TSTART"] = gti[0][0]
         ev.header["TSTOP"] = gti[-1][1]
         ev.header["DATE-OBS"] = "2020-12-06T12:49:51"
@@ -464,9 +523,29 @@ class PipelineTests(unittest.TestCase):
                     fits.Column(name="QUALITY", format="1I", array=z)]
             ev = fits.BinTableHDU.from_columns(cols, name="EVENTS")
             ev.header["UTCFINIT"] = -22.0
+            ev.header["MJDREFF"] = 0.00074287037
             fits.HDUList([fits.PrimaryHDU(), ev]).writeto(path)
             with self.assertRaisesRegex(ValueError, "no STDGTI"):
                 sa.read_event_file(path)
+
+    def test_bad_mjdreff_raises_clear_error(self):
+        from astropy.io import fits
+        z = np.zeros(10, dtype=np.int16)
+        cols = [fits.Column(name="TIME", format="1D",
+                            array=np.arange(10, dtype=float)),
+                fits.Column(name="X", format="1I", array=z),
+                fits.Column(name="Y", format="1I", array=z),
+                fits.Column(name="QUALITY", format="1I", array=z)]
+        with tempfile.TemporaryDirectory() as tmp:
+            for tag, reff in (("missing", None), ("wrong", 0.5)):
+                path = Path(tmp) / f"reff_{tag}.evt"
+                ev = fits.BinTableHDU.from_columns(cols, name="EVENTS")
+                ev.header["UTCFINIT"] = -22.0
+                if reff is not None:
+                    ev.header["MJDREFF"] = reff
+                fits.HDUList([fits.PrimaryHDU(), ev]).writeto(path)
+                with self.assertRaisesRegex(ValueError, "MJDREFF", msg=tag):
+                    sa.read_event_file(path)
 
     def test_rotated_wcs_raises_clear_error(self):
         from astropy.io import fits
@@ -477,17 +556,20 @@ class PipelineTests(unittest.TestCase):
                 fits.Column(name="Y", format="1I", array=z),
                 fits.Column(name="QUALITY", format="1I", array=z)]
         with tempfile.TemporaryDirectory() as tmp:
-            for key, val in (("TCROT6", 5.0), ("TPC1_6", 0.9)):
+            for key, val in (("TCROT6", 5.0), ("TPC1_6", 0.9),
+                               ("CROTA6", 5.0), ("TCD6_6", 1.0)):
                 path = Path(tmp) / f"rot_{key}.evt"
                 ev = fits.BinTableHDU.from_columns(cols, name="EVENTS")
                 ev.header["UTCFINIT"] = -22.0
+                ev.header["MJDREFF"] = 0.00074287037
                 ev.header[key] = val
                 gti = fits.BinTableHDU.from_columns([
                     fits.Column(name="START", format="1D", array=[0.0]),
                     fits.Column(name="STOP", format="1D", array=[9.0])],
                     name="STDGTI")
                 fits.HDUList([fits.PrimaryHDU(), ev, gti]).writeto(path)
-                with self.assertRaisesRegex(ValueError, "rotated WCS"):
+                with self.assertRaisesRegex(ValueError,
+                                            "rotated WCS|CD-matrix WCS"):
                     sa.read_event_file(path)
 
 

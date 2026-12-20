@@ -65,7 +65,10 @@ error otherwise). GTI bounds below are corrected BJD minus 2457000.
 Only accepted-quality photons (bits 0 and 256) inside the GTI union
 enter centroiding and binning; on these files that selection keeps
 100% of photons on every obsID (all photons of both qualities fall
-inside the GTIs), so the enforcement fix changes no event. Centroid
+inside the GTIs), so the enforcement fix changes no event. Flag 256
+is the SDC production time-screen failure bit; the file STDGTIs
+admit all photons regardless, so the pipeline's own GTI intersection
+defines coverage exactly. Centroid
 residuals are against the TAN-projected, proper-motion-propagated
 prior (see Astrometry).
 
@@ -218,6 +221,6 @@ comparison and the joint windows.
 
 ## Suite
 
-70 tests OK on the venv interpreter (11 pre-existing + 18 TESS +
-38 Swift + 3 joint); stock python3 runs the same 70 with 56
-passed and 14 astropy-gated skips (4 TESS + 10 Swift).
+80 tests OK on the venv interpreter (11 pre-existing + 21 TESS +
+42 Swift + 6 joint); stock python3 runs the same 80 with 63
+passed and 17 astropy-gated skips (5 TESS + 11 Swift + 1 joint).

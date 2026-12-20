@@ -4,6 +4,7 @@ Pure-NumPy tests run anywhere; FITS/real-file tests skip cleanly when
 astropy is missing or work/cache/tess/ has not been downloaded yet.
 """
 import csv
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -223,6 +224,8 @@ class FitsIOTests(unittest.TestCase):
             hdu.header["TICID"] = 160329609
             hdu.header["TIMEPIXR"] = 0.5
             hdu.header["TIMEDEL"] = 120 / 86400
+            hdu.header["TIMESYS"] = "TDB"
+            hdu.header["TIMEREF"] = "SOLARSYSTEM"
             fits.HDUList([fits.PrimaryHDU(), hdu]).writeto(path)
             lc = ta.read_lightcurve(path)
         np.testing.assert_allclose(lc["time"], t)
@@ -247,6 +250,8 @@ class FitsIOTests(unittest.TestCase):
                     fits.Column(name="QUALITY", format="J", array=qual),
                 ])
                 hdu.header["TICID"] = 160329609
+                hdu.header["TIMESYS"] = "TDB"
+                hdu.header["TIMEREF"] = "SOLARSYSTEM"
                 if pixr is not None:
                     hdu.header["TIMEPIXR"] = pixr
                 if timedel is not None:
@@ -254,6 +259,98 @@ class FitsIOTests(unittest.TestCase):
                 fits.HDUList([fits.PrimaryHDU(), hdu]).writeto(path)
                 with self.assertRaises(ValueError, msg=tag):
                     ta.read_lightcurve(path)
+
+    def test_timesys_timeref_timedel_asserted(self):
+        from astropy.io import fits
+
+        t, flux, qual = synth_arrays(n=500)
+
+        def make(path, time=t, **hdr):
+            hdu = fits.BinTableHDU.from_columns([
+                fits.Column(name="TIME", format="D", array=time),
+                fits.Column(name="SAP_FLUX", format="D", array=flux),
+                fits.Column(name="QUALITY", format="J", array=qual),
+            ])
+            hdu.header["TICID"] = 160329609
+            hdu.header["TIMEPIXR"] = 0.5
+            hdu.header["TIMEDEL"] = 120 / 86400
+            hdu.header["TIMESYS"] = "TDB"
+            hdu.header["TIMEREF"] = "SOLARSYSTEM"
+            for k, v in hdr.items():
+                if v is None:
+                    del hdu.header[k]
+                else:
+                    hdu.header[k] = v
+            fits.HDUList([fits.PrimaryHDU(), hdu]).writeto(path)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ok = Path(tmp) / "ok.fits"
+            make(ok)
+            lc = ta.read_lightcurve(ok)
+            self.assertEqual(lc["timesys"], "TDB")
+            self.assertEqual(lc["timeref"], "SOLARSYSTEM")
+            bad = [({"TIMESYS": "UTC"}, "timesys"),
+                   ({"TIMESYS": None}, "timesys-missing"),
+                   ({"TIMEREF": "TOPOCENTER"}, "timeref"),
+                   ({"TIMEDEL": 0.0}, "timedel-zero"),
+                   ({"TIMEDEL": -120 / 86400}, "timedel-neg")]
+            for kw, tag in bad:
+                path = Path(tmp) / f"bad_{tag}.fits"
+                make(path, **kw)
+                with self.assertRaises(ValueError, msg=tag):
+                    ta.read_lightcurve(path)
+            nan = Path(tmp) / "nantime.fits"
+            make(nan, time=np.full(500, np.nan))
+            with self.assertRaises(ValueError, msg="nan-time"):
+                ta.read_lightcurve(nan)
+
+
+class DownloadTests(unittest.TestCase):
+    def test_stale_cache_redownloads(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            src = tmp / "src"
+            src.mkdir()
+            (src / "f.fits").write_bytes(b"real-bytes")
+            cache = tmp / "cache"
+            cache.mkdir()
+            (cache / "f.fits").write_bytes(b"stale-byte")
+            url = (src / "f.fits").as_uri()
+            (tmp / "scope.json").write_text(json.dumps(
+                {"target": "T", "tess": {"needed": {"a": "f.fits"}}}))
+            (cache / "manifest.json").write_text(json.dumps(
+                {"files": [{"key": "a", "filename": "f.fits", "url": url,
+                            "bytes": 10,
+                            "sha256": ta.sha256_of(src / "f.fits")}]}))
+            orig, ta.MAST_DOWNLOAD = ta.MAST_DOWNLOAD, src.as_uri() + "/"
+            try:
+                ta.download_needed(tmp / "scope.json", cache)
+            finally:
+                ta.MAST_DOWNLOAD = orig
+            self.assertEqual((cache / "f.fits").read_bytes(), b"real-bytes")
+
+    def test_matching_cache_accepted_without_download(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            cache = tmp / "cache"
+            cache.mkdir()
+            (cache / "f.fits").write_bytes(b"real-bytes")
+            url = "file:///nonexistent-sky-overlap-probe/f.fits"
+            (tmp / "scope.json").write_text(json.dumps(
+                {"target": "T", "tess": {"needed": {"a": "f.fits"}}}))
+            (cache / "manifest.json").write_text(json.dumps(
+                {"files": [{"key": "a", "filename": "f.fits", "url": url,
+                            "bytes": 10,
+                            "sha256": ta.sha256_of(cache / "f.fits")}]}))
+            orig, ta.MAST_DOWNLOAD = (ta.MAST_DOWNLOAD,
+                                      "file:///nonexistent-sky-overlap-probe/")
+            try:
+                man = ta.download_needed(tmp / "scope.json", cache)
+            finally:
+                ta.MAST_DOWNLOAD = orig
+            # Would raise URLError if a download were attempted.
+            self.assertEqual(man["files"][0]["sha256"],
+                             ta.sha256_of(cache / "f.fits"))
 
 
 @unittest.skipUnless(HAS_ASTROPY, "astropy not installed")

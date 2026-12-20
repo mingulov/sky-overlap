@@ -5,7 +5,8 @@ Reads corrected onset BJDs from the pipeline's BJD sidecar
 stream in native BTJD microseconds. The MET to BJD conversion (per-file
 UTCFINIT clock correction, UTC to TDB, geocenter barycentric term) lives
 in swift_apcol.run_pipeline, which writes the sidecar; this script only
-places windows, so it needs nothing but the standard library.
+places windows. It imports the adapters for stream constants (NumPy
+comes with them).
 
 The windows are matched against an index built from the concatenated
 TESS + Swift fragments. Streams keep their own clocks; conversion
@@ -45,8 +46,13 @@ def main():
             if row["stream"] == sa.STREAM_ONSET:
                 frag[row["event_id"]] = int(row["start_us"])
     onsets = []
+    seen = set()
     with open(bjd_path, newline="") as f:
         for row in csv.DictReader(f):
+            if row["event_id"] in seen:
+                raise ValueError(f"duplicate sidecar event_id: "
+                                 f"{row['event_id']}")
+            seen.add(row["event_id"])
             met_us = int(round(float(row["onset_met"]) * 1_000_000))
             if row["event_id"] not in frag:
                 raise ValueError(f"sidecar event missing from {frag_path}: "

@@ -3,6 +3,11 @@
 Top: TESS sector-32 120 s SAP flux (normalized). Middle: TESS 20 s.
 Bottom: Swift/UVOT 10 s binned net rate. Derived event spans shaded;
 published NUV11 start as a dashed line. Times are BTJD - 2457000.
+
+Run from anywhere: paths resolve from this file. Writes
+plots/uv11_joint.png next to this script. Inputs are the committed
+fragments/sidecar plus the downloaded cache (see the reports'
+Reproduce blocks for the download commands).
 """
 import csv
 import sys
@@ -13,28 +18,29 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 
-sys.path.insert(0, "work/sky-overlap")
+SKY = Path(__file__).resolve().parent.parent
+CACHE = SKY.parent / "cache"
+sys.path.insert(0, str(SKY))
 import swift_apcol as sa
 import tess_apcol as ta
 
-CACHE = Path("work/cache")
 T0, T1 = 2190.030, 2190.058  # window BTJD-2457000
 
 # Published NUV11 start/end and derived rows.
 ref = {r["nuv_id"]: r for r in
-       csv.DictReader(open("work/sky-overlap/reference/paudel_apcol_nuv.csv"))}
+       csv.DictReader(open(SKY / "reference/paudel_apcol_nuv.csv"))}
 pub_start, pub_end = float(ref["11"]["tstart"]), float(ref["11"]["tstop"])
 side = {r["event_id"]: r for r in
-        csv.DictReader(open("work/sky-overlap/events_swift_bjd.csv"))}
+        csv.DictReader(open(SKY / "events_swift_bjd.csv"))}
 sw = side["sw_00095733003_01_onset"]
 sw_on, sw_pk, sw_en = (float(sw["onset_bjd"]) - 2457000.0,
                        float(sw["peak_bjd"]) - 2457000.0,
                        float(sw["end_bjd"]) - 2457000.0)
-tess_start, tess_end = 2190.04062, 2190.05034  # 120 s derived event
 
 fig, ax = plt.subplots(3, 1, figsize=(9, 7), sharex=True)
 
-# TESS panels.
+# TESS panels: shade every derived event overlapping the window, with
+# the exact pipeline call so spans track the fragments by construction.
 for i, (fname, label) in enumerate([
         ("tess2020324010417-s0032-0000000160329609-0200-s_lc.fits",
          "TESS 120 s"),
@@ -46,7 +52,17 @@ for i, (fname, label) in enumerate([
     med = float(np.median(f))
     m = (t > T0) & (t < T1)
     ax[i].plot(t[m], f[m] / med, "k.", ms=2)
-    ax[i].axvspan(tess_start, tess_end, color="C0", alpha=0.25)
+    events = ta.detect_flares(lc["time"], lc["flux"], good,
+                              lc["cadence_sec"], lc["timepixr"],
+                              lc["timedel_days"])
+    spans = []
+    for ev in events:
+        lo, hi = ta.us_to_btjd(ev["start_us"]), ta.us_to_btjd(ev["end_us"])
+        if hi > T0 and lo < T1:
+            ax[i].axvspan(max(lo, T0), min(hi, T1), color="C0", alpha=0.25)
+            spans.append((lo, hi))
+    print(f"{label}: shaded {len(spans)} derived event(s) "
+          f"{[(round(a, 5), round(b, 5)) for a, b in spans]}")
     ax[i].set_ylabel(f"{label}\nflux / median")
     ax[i].text(0.01, 0.88, "derived TESS span (blue)", color="C0",
                transform=ax[i].transAxes, fontsize=9)
@@ -78,5 +94,6 @@ ax[0].text(pub_start + 0.0004, ax[0].get_ylim()[1] * 0.999,
            "published NUV start", color="r", fontsize=9, va="top")
 ax[0].set_title("AP Col UV11: independent TESS and Swift recoveries")
 fig.tight_layout()
-fig.savefig("work/cache/uv11_joint.png", dpi=100)
-print("wrote work/cache/uv11_joint.png")
+out = SKY / "plots" / "uv11_joint.png"
+fig.savefig(out, dpi=100)
+print(f"wrote {out}")

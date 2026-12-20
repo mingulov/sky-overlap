@@ -16,9 +16,13 @@ Detection protocol (declared a priori; do not retune against published rows):
   * Candidate bin: rate > q + 5*sigma, sigma from Poisson variance of the
     expected quiescent + background counts with a 1-count variance floor.
   * Event: >=2 consecutive candidate bins; runs merged across gaps < 60 s.
-  * QUALITY 0 and 256 both accepted: 256 is the imperfect-attitude flag and
-    still marks real photons (standard UVOT practice), only with degraded
-    aspect correction.
+  * QUALITY 0 and 256 both accepted: 256 is the production time-screen
+    failure bit (the SDC filter adds 256 to events failing its GTI
+    screen), not an attitude flag. The file STDGTIs admit a superset:
+    on all 25 files every photon of both qualities falls inside the
+    STDGTI union, so intersecting photons with the file STDGTIs keeps
+    coverage exact and the 256 acceptance changes no event. The set
+    stays (0, 256) as frozen; any other bits are rejected.
   * Comparison to published rows (report only): a derived event matches a
     published row when onsets agree within 300 s. This tolerance is fixed
     here, before any comparison.
@@ -32,8 +36,10 @@ per-file UTCFINIT clock correction (MJD(UTC) = MJDREFI + (MET+UTCFINIT)
 / 86400, per the mission timing guide), convert UTC to TT/TDB, then add
 barycentric light travel for a geocenter observer (Swift's ~600 km orbit
 adds up to ~2 ms of light-travel error). Residual: UTCF drift within a
-file plus the MOC alignment tolerance; in-file drift is bounded below by
-the observed ~0.01 s/day file-to-file UTCFINIT variation.
+file plus the MOC alignment tolerance; the CALDB clock polynomial
+drifts at most 2.4 ms across any of these files (~5.7 ms/day worst
+rate; the suite pins TSTART and TSTOP agreement to 0.05 s), and
+file-to-file UTCFINIT steps of ~0.01 s/day show the same scale.
 
 No HEASoft is required: pure-Python binning on astropy-read event lists.
 """
@@ -58,6 +64,7 @@ CLOCK_EPOCH_DOC = (
 )
 
 MJDREFI = 51910.0  # Integer part of the Swift MET epoch (UTC midnight)
+MJDREFF = 0.00074287037  # Fractional part: TT-UTC (64.184 s) at the epoch
 APCOL_RA = 91.217286
 APCOL_DEC = -34.559937
 # J2000 coordinates above; proper motion from a Gaia DR3 cone match
@@ -176,6 +183,10 @@ def project_radec(ra_deg, dec_deg, wcs, mjd_utc):
     (needs astropy). Residuals against measured centroids stay ~11 px
     on all 25 files; larger values indicate a wrong source or WCS.
     """
+    if set(wcs) != {"crpix_x", "crval_x", "cdelt_x",
+                    "crpix_y", "crval_y", "cdelt_y"}:
+        raise ValueError("project_radec takes the unrotated-TAN dict only; "
+                         f"got keys {sorted(wcs)}")
     from astropy.coordinates import SkyCoord
     from astropy.time import Time
     import astropy.units as u
@@ -315,6 +326,10 @@ def read_event_file(path):
         if float(hdr.get("MJDREFI", MJDREFI)) != MJDREFI:
             raise ValueError(f"{path}: unexpected MJDREFI "
                              f"{hdr.get('MJDREFI')}")
+        if "MJDREFF" not in hdr or abs(float(hdr["MJDREFF"]) - MJDREFF) > 1e-12:
+            raise ValueError(f"{path}: unexpected MJDREFF "
+                             f"{hdr.get('MJDREFF')}; pipeline assumes the "
+                             "TT-epoch convention")
         for key in ("TCROT6", "TCROT7", "CROTA6", "CROTA7"):
             if key in hdr and float(hdr[key]) != 0.0:
                 raise ValueError(f"{path}: rotated WCS ({key}={hdr[key]}); "
@@ -324,6 +339,11 @@ def read_event_file(path):
             got = float(hdr.get(f"TPC{i}_{j}", want))
             if got != want:
                 raise ValueError(f"{path}: rotated WCS (TPC{i}_{j}={got}); "
+                                 "pipeline implements unrotated TAN only")
+        for key in ("TCD6_6", "TCD6_7", "TCD7_6", "TCD7_7",
+                    "CD6_6", "CD6_7", "CD7_6", "CD7_7"):
+            if key in hdr:
+                raise ValueError(f"{path}: CD-matrix WCS ({key} present); "
                                  "pipeline implements unrotated TAN only")
         if "STDGTI" in f:
             gti_hdu, gti_source = f["STDGTI"].data, "STDGTI"
@@ -533,6 +553,8 @@ def download_url(url, dest):
                 h.update(block)
                 nbytes += len(block)
                 out.write(block)
+            out.flush()
+            os.fsync(out.fileno())
         os.replace(tmp, dest)
     except BaseException:
         try:
@@ -547,6 +569,7 @@ def download_all(cache_dir):
     """Fetch every OBS event file; write manifest.json; return entries."""
     import json
     import os
+    import tempfile
     cache_dir = Path(cache_dir)
     manifest = []
     for o in OBS:
@@ -554,19 +577,62 @@ def download_all(cache_dir):
         manifest.append({"obsid": o["obsid"], "url": rec["url"],
                          "bytes": rec["bytes"], "sha256": rec["sha256"],
                          "cached": rec["cached"]})
-    tmp = cache_dir / "manifest.json.tmp"
-    with open(tmp, "w") as f:
-        json.dump(manifest, f, indent=2)
-        f.write("\n")
-    os.replace(tmp, cache_dir / "manifest.json")
+    fd, tmp = tempfile.mkstemp(dir=cache_dir, prefix="manifest.json.part")
+    try:
+        with open(fd, "w") as f:
+            json.dump(manifest, f, indent=2)
+            f.write("\n")
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, cache_dir / "manifest.json")
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
     return manifest
+
+
+def _manifest_entry(cache_dir, obsid):
+    """Expected download record from a previous manifest, or None."""
+    import json
+    try:
+        with open(Path(cache_dir) / "manifest.json") as f:
+            manifest = json.load(f)
+    except (OSError, ValueError):
+        return None
+    if isinstance(manifest, list):
+        return next((m for m in manifest if m.get("obsid") == obsid), None)
+    return None
+
+
+def _cache_matches_manifest(dest, entry, cache_dir):
+    """True when the cached file agrees with the previous manifest.
+
+    A missing manifest (or entry) keeps the old accept behavior; a
+    present entry with a different URL, size or sha256 forces a
+    re-download instead of trusting a stale file.
+    """
+    expected = _manifest_entry(cache_dir, entry["obsid"])
+    if expected is None:
+        return True
+    if expected.get("url") != entry["url"]:
+        return False
+    if dest.stat().st_size != expected.get("bytes"):
+        return False
+    h = hashlib.sha256()
+    with open(dest, "rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            h.update(block)
+    return h.hexdigest() == expected.get("sha256")
 
 
 def download_obs(obsid, cache_dir):
     """Download one obsID event file into the cache (anonymous HTTPS)."""
     entry = next(o for o in OBS if o["obsid"] == obsid)
     dest = Path(cache_dir) / entry["filename"]
-    if dest.exists():
+    if dest.exists() and _cache_matches_manifest(dest, entry, cache_dir):
         h = hashlib.sha256()
         with open(dest, "rb") as f:
             for block in iter(lambda: f.read(1 << 20), b""):
