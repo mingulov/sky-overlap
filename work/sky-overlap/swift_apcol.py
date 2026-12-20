@@ -1,6 +1,6 @@
 """Swift/UVOT ingestion for the AP Col control (Paudel et al. 2024).
 
-Downloads UVOT event-mode files (filter UVM2) for the 23 AP Col obsIDs,
+Downloads UVOT event-mode files (filter UVM2) for the 25 AP Col obsIDs,
 builds usable coverage from event-file GTIs, and derives NUV flare events by
 binning the event lists with the fixed protocol below.
 
