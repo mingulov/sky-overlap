@@ -15,6 +15,13 @@ tail P(X >= observed hits) over the observed eligible count at the
 pooled null per-window rate. With zero null hits the rate is an
 upper bound (p reported against 1/N as "<1/N" style bound).
 
+Approximation: shifted BJDs add delta/86400 exactly, i.e.
+d(BJD)/d(MET) = 1, ignoring barycentric-rate (<=1e-4) and clock-drift
+terms. The error over +/-2 d is <= ~17 s, 3% of the 600 s window,
+and averages out over trials; trial 0 (the observed measurement) is
+exact. Re-running nulls through the full MET->BJD conversion would
+need astropy and per-file clock terms for a negligible correction.
+
 Usage (from work/sky-overlap):
   ../.venv/bin/python -B nulls.py events_swift_v2_bjd.csv \\
       tess_fragments/events.csv tess_fragments/coverage.csv \\
