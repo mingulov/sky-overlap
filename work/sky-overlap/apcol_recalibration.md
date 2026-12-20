@@ -163,3 +163,44 @@ D=$(mktemp -d)
 ../.venv/bin/python -B -c "import tess_apcol as ta; ta.process_cache('../cache/tess', '$D/v2', scope_path='scope/apcol-scope.json')"
 cmp $D/v2/events.csv tess_fragments/events.csv && cmp $D/v2/coverage.csv tess_fragments/coverage.csv && echo BYTE_IDENTICAL
 ```
+
+## Eng-4: Swift-triggered joint report
+
+**Task.** Per-trigger joint verdicts over the strict triggers:
+eligibility per TESS stream, counterpart offsets, window coverage
+fractions on both sides, and the screened-reduction pairing —
+through the same code path as the joint control, so verdicts
+cannot drift from it.
+
+**Implementation.** New `joint_analysis.py`: windows via an
+extracted `joint_control.write_windows` (no behavior change;
+the control CLI is byte-identical), matches via `sky_overlap`
+`build`/`match` on the Eng-3 TESS fragments, Swift fractions
+from the v2 coverage, v3 pairing (nearest same-obsid onset
+within 300 s), published UV IDs via the frozen greedy match.
+Two tests pin the contract: fraction math (overlap, union,
+empty, adjacent) and a synthetic four-trigger index asserting
+row shape, eligibility split (full/partial vs none), offset
+math, v3 and published columns, and window fractions.
+
+**Result.** `joint_windows_v2.csv` (9 triggers x 2 streams,
+full table in `swift_triggered.md`): one coincidence in nine —
+UV11 on both streams, same event IDs and same offsets
+(+19.93 s / +59.93 s) as the v1 control. New trigger
+`00094128007_03` is 120 s-eligible with no counterpart; seven
+20 s `none` rows are correct (short-cadence covers only the
+sector-32 epoch); UV15 keeps its genuine 120 s non-detection
+and is honestly v3-unmeasurable. Drift from v1: 6 of 8 windows
+byte-identical, every v1 verdict preserved; the new columns
+quantify what the control left implicit (partial fractions
+0.80/0.99, Swift window coverage 0.78–1.00).
+
+Reproduce (from `work/sky-overlap` on this branch):
+
+```bash
+../.venv/bin/python -B joint_analysis.py events_swift_v2_bjd.csv \
+  tess_fragments/events.csv tess_fragments/coverage.csv \
+  coverage_swift_v2.csv /tmp/jw2.csv \
+  --v3 events_swift_v3_bjd.csv --ref reference/paudel_apcol_nuv.csv
+cmp /tmp/jw2.csv joint_windows_v2.csv && echo BYTE_IDENTICAL
+```

@@ -34,8 +34,9 @@ US_PER_DAY = Decimal(86_400_000_000)
 STREAMS = (ta.STREAM_120S, ta.STREAM_20S)
 
 
-def main():
-    bjd_path, out_path = Path(sys.argv[1]), Path(sys.argv[2])
+def write_windows(bjd_path, out_path):
+    """Cross-checked sidecar onsets to +/-300 s TESS-stream windows."""
+    bjd_path, out_path = Path(bjd_path), Path(out_path)
     stem = bjd_path.stem
     if not stem.endswith("_bjd"):
         raise ValueError(f"sidecar name must end with _bjd.csv: {bjd_path}")
@@ -76,6 +77,10 @@ def main():
                 w.writerow([ta.TARGET, stream, ta.CLOCK,
                             center - half_us, center + half_us, event_id])
     print(f"wrote {len(onsets)} onsets x {len(STREAMS)} streams -> {out_path}")
+
+
+def main():
+    write_windows(Path(sys.argv[1]), Path(sys.argv[2]))
 
 
 if __name__ == "__main__":
