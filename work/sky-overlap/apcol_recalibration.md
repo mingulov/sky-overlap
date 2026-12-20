@@ -204,3 +204,60 @@ Reproduce (from `work/sky-overlap` on this branch):
   --v3 events_swift_v3_bjd.csv --ref reference/paudel_apcol_nuv.csv
 cmp /tmp/jw2.csv joint_windows_v2.csv && echo BYTE_IDENTICAL
 ```
+
+## Eng-5: injections, nulls and held-out controls
+
+**Injections.** `inject.py` puts FRED flares before detection:
+photon-level for Swift (Poisson times, uniform-disk positions
+about the measured centroid, GTI-clipped as selection would cut
+them), flux-level for TESS through the unchanged `detect_flares`.
+Grids are principled, never tuned to published flares: peaks at
+k = 3/5/8/13 local sigma above quiescent, tau 20/60/180 s
+(Swift) and 30/120/480 s (TESS). Matching (60 s / 3 cadences)
+vetoes detections that also sit on a BASELINE event (ambiguous,
+not a hit). Two design bugs were caught by the data: crowded
+trials (1000+ simultaneous flares bias quiescent/sigma) are now
+round-robin batched, and phase-locked gap sites (which faked
+0.51 recovery at a 0.04 cell) carry uniform sampling-phase
+jitter. 9 tests on synthetic fixtures.
+
+**Recovery** (`recovery_swift.csv`: 886, `recovery_tess.csv`:
+3061 injections, seed 7; plot in `plots/sensitivity.png`).
+Swift is textbook-monotonic in k and tau (k=13: 0.83–1.00;
+k=5/tau=60: 0.43); near-gap equals quiet (0.45 vs 0.43),
+validating the GTI-aware binning. Onset bias is ~0 +/- seconds;
+end error is structurally negative (threshold-crossing end vs
+the t0+3tau 95%-fluence convention, e.g. -1000 s at tau=480).
+TESS 120 s is blind to tau <= 120 s even at 13 sigma (0.00–0.04:
+single-cadence spikes fail the 2-point rule; recovery is
+sampling-phase-dominated), while tau=480/k=13 recovers 1.00;
+the 20 s stream resolves tau=120 fully (1.00 at k=13) but
+rejects tau=30 (min 3 points). Near-gap 120 s at k=13/tau=120
+measures 0.16 vs 0.04 quiet — an edge-phase/segment effect,
+now a measured property rather than a placement artifact.
+
+**Nulls.** `nulls.py` shifts all triggers by one common offset
+(2000 trials, +/-2 d, 1200 s dead zone; data and gaps fixed)
+and re-runs the entire joint selection per trial
+(`null_v2.csv`). Chance coincidence per eligible window: 0.77%
+(120 s), 1.6% (20 s). Observed 1/9 gives p=0.067; observed 1/2
+gives p=0.032 — the UV11 coincidence is suggestive on each
+stream, conclusive on neither, and the streams share one
+optical flare so the p-values do not combine. 4 tests.
+
+**Controls** (`controls.md`). Swift background apertures
+(`control.py`, unchanged pipeline at 4 blank-sky positions):
+4/4 clean, **0 triggers in 70.8 h**. TESS held-out target is
+defined and blinded: AD Leo (TIC 95431305) sector 45, data
+unfetched, published flare tables unread until the pipeline
+freezes. Injection ledgers pin the sensitivity baseline: any
+detector change re-runs seed 7 and reports per-cell deltas.
+
+Reproduce (from `work/sky-overlap` on this branch):
+
+```bash
+S=--seed; ../.venv/bin/python -B inject.py swift ../cache/swift /tmp/rs.csv $S 7
+cmp /tmp/rs.csv recovery_swift.csv && echo SWIFT_IDENTICAL
+../.venv/bin/python -B inject.py tess ../cache/tess /tmp/rt.csv $S 7 --scope scope/apcol-scope.json
+cmp /tmp/rt.csv recovery_tess.csv && echo TESS_IDENTICAL
+```
