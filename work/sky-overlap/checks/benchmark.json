@@ -1,0 +1,15 @@
+{
+  "seed": 20261220,
+  "events": 500000,
+  "windows": 1024,
+  "index_bytes": 4000128,
+  "count_sum_including_reuse": 8820,
+  "all_counts_equal": true,
+  "numpy": "2.3.5",
+  "sort_and_save_ms": 32.194,
+  "warm_index_median_ms": 0.2929,
+  "warm_scan_median_ms": 715.896,
+  "index_reps": 9,
+  "scan_reps": 3,
+  "scope": "integer range counts only, prebuilt warmed arrays, no ingest or inference"
+}

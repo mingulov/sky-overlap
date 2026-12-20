@@ -1,0 +1,4 @@
+{"query_id": "both", "all_windows_covered": true, "all_have_event": true, "counts": [["toy", "optical", "full", 1], ["toy", "radio", "full", 2]]}
+{"query_id": "edge", "all_windows_covered": false, "all_have_event": null, "counts": [["toy", "optical", "full", 0], ["toy", "radio", "partial", 0]]}
+{"query_id": "gap", "all_windows_covered": false, "all_have_event": null, "counts": [["toy", "optical", "full", 0], ["toy", "radio", "none", 0]]}
+{"query_id": "quiet", "all_windows_covered": true, "all_have_event": false, "counts": [["toy", "optical", "full", 0], ["toy", "radio", "full", 0]]}

@@ -1,0 +1,4 @@
+target,stream,clock,lo_us,hi_us
+toy,optical,simulation_epoch_0,95,110
+toy,radio,simulation_epoch_0,95,104
+toy,radio,simulation_epoch_0,107,120

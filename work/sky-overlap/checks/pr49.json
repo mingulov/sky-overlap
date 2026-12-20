@@ -1,0 +1,25 @@
+{
+  "december_visits": 7,
+  "distinct_optical_ids_in_nearest_rows": 3,
+  "optical_timestamps_in_nominal_scan": [
+    {
+      "visit": "20251219T051741Z-20251218-0013",
+      "dt_s": -123.675,
+      "nearest_beam_to_midpoint_ephemeris_deg": 10.24442,
+      "beam0_header_to_optical_deg": 10.59844
+    }
+  ],
+  "minimum_nearest_beam_offset_deg": 10.24442,
+  "note": "Optical astrometry and radio visit geometry only. No flux or signal test.",
+  "stellar_files": 16,
+  "stellar_days": 8,
+  "source_object_bytes": 248862716600,
+  "packed_cutout_payload_bytes": 67108864,
+  "warning": "Logical array sizes exclude chunk overread, compression, and network transfers.",
+  "inputs_sha256": {
+    "sky_coverage.csv": "8c96d4bf8c531df6f98fcdd5d797387ad260b3a07eb91e02286640d5a56ebeec",
+    "ephemeris.csv": "283d4645b3852b73f50dacf125d1a5546606da801c23b009d62984fe2c13a88e",
+    "optical_check.csv": "41fe8c21f1afed444caf73f1c2e17ac29b81591b82c0dad332fefd389d610656",
+    "stellar_headers.json": "020265389090460879537f37e8e8b0f7c69ee37f8aced5a3ff2640b4dcfb2c99"
+  }
+}
