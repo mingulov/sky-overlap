@@ -1,20 +1,22 @@
 """AP Col joint control: Swift-derived UV onsets as windows on TESS streams.
 
-Reads the committed Swift onset events (native MET ticks), converts each
-onset to BTJD with swift_apcol.met_to_bjd_tdb (geocenter approximation,
-~2 ms error, negligible against the 300 s half-window), and emits one
-+/-300 s window per onset per TESS stream in native BTJD microseconds.
+Reads corrected onset BJDs from the pipeline's BJD sidecar
+(events_swift_bjd.csv) and emits one +/-300 s window per onset per TESS
+stream in native BTJD microseconds. The MET to BJD conversion (per-file
+UTCFINIT clock correction, UTC to TDB, geocenter barycentric term) lives
+in swift_apcol.run_pipeline, which writes the sidecar; this script only
+places windows, so it needs nothing but the standard library.
 
 The windows are matched against an index built from the concatenated
 TESS + Swift fragments. Streams keep their own clocks; conversion
-happens here, explicitly, never by relabeling.
+happens explicitly in the pipeline, never by relabeling.
 
 Usage (from work/sky-overlap):
-  ../.venv/bin/python -B joint_control.py events_swift.csv joint_windows.csv
-  cat tess_fragments/events.csv <(tail -n +2 events_swift.csv) > joint_events.csv
-  cat tess_fragments/coverage.csv <(tail -n +2 coverage_swift.csv) > joint_coverage.csv
+  ../.venv/bin/python -B joint_control.py events_swift_bjd.csv joint_windows.csv
+  head -1 tess_fragments/events.csv > ev.csv && tail -n +2 tess_fragments/events.csv >> ev.csv && tail -n +2 events_swift.csv >> ev.csv
+  head -1 tess_fragments/coverage.csv > cov.csv && tail -n +2 tess_fragments/coverage.csv >> cov.csv && tail -n +2 coverage_swift.csv >> cov.csv
   workdir=$(mktemp -d)
-  python3 -B sky_overlap.py build joint_events.csv joint_coverage.csv "$workdir/index"
+  python3 -B sky_overlap.py build ev.csv cov.csv "$workdir/index"
   python3 -B sky_overlap.py match "$workdir/index" joint_windows.csv
 """
 import csv
@@ -23,7 +25,6 @@ from decimal import Decimal
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
-import swift_apcol as sa
 import tess_apcol as ta
 
 HALF_WINDOW_S = 300.0
@@ -32,19 +33,17 @@ STREAMS = (ta.STREAM_120S, ta.STREAM_20S)
 
 
 def main():
-    events_path, out_path = Path(sys.argv[1]), Path(sys.argv[2])
+    bjd_path, out_path = Path(sys.argv[1]), Path(sys.argv[2])
     onsets = []
-    with open(events_path, newline="") as f:
+    with open(bjd_path, newline="") as f:
         for row in csv.DictReader(f):
-            if row["stream"] == sa.STREAM_ONSET:
-                onsets.append((row["event_id"], int(row["start_us"])))
+            onsets.append((row["event_id"], float(row["onset_bjd"])))
     with open(out_path, "w", newline="") as f:
         w = csv.writer(f, lineterminator="\n")
         w.writerow(["target", "stream", "clock", "lo_us", "hi_us",
                     "query_id"])
-        for event_id, start_us in sorted(onsets):
-            met = start_us / 1_000_000
-            btjd = float(sa.met_to_bjd_tdb(met)) - 2457000.0
+        for event_id, onset_bjd in sorted(onsets):
+            btjd = onset_bjd - 2457000.0
             half_us = int(HALF_WINDOW_S * 1_000_000)
             center = int(Decimal(str(btjd)) * US_PER_DAY)
             for stream in STREAMS:
