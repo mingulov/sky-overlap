@@ -6,6 +6,12 @@ declared in `tess_apcol.py` (module docstring) and frozen in commit
 not tuned to match the reference; thresholds, windows, and quality cuts
 are exactly as committed there.
 
+Implementation-bug-fix revision (external review findings 3-4): TIME
+stamps the bin center (TIMEPIXR 0.5, asserted per file), so coverage
+and event edges moved half a cadence earlier, and detection runs no
+longer bridge time gaps. The 100 derived events are the identical
+detection set (same IDs, starts shifted exactly -60 s / -10 s).
+
 ## Inputs (work/cache/tess, not in git)
 
 Downloaded anonymously from MAST
@@ -29,7 +35,10 @@ barycentric correction by the SPOC pipeline), stored as signed int64
 microseconds of the BTJD day count via decimal arithmetic. This label is
 deliberately different from the kit's `Paudel2024_BJD-2457000_as_printed`;
 the two are compared numerically in `compare`, never mixed under one
-index clock (mismatched-clock queries are rejected; tested).
+index clock (mismatched-clock queries are rejected; tested). TIME
+stamps the bin center (TIMEPIXR = 0.5, asserted per file and
+cross-checked against TIMEDEL); coverage and event edges are the
+half-cadence bin edges.
 
 ## Coverage (TIME + strict QUALITY == 0, cadence-gap splitting)
 
@@ -55,9 +64,10 @@ Fragments: `tess_fragments/events.csv` (101 lines with header),
 unmodified index (`sky_overlap.py build` + `match` smoke-tested: 2 groups,
 49/51 events, 209/4496 merged intervals, demo window returns full/count 1).
 
-Injection check with real gaps (s0006, uncommitted probe): 3/3 recovered
-at +12 sigma over 4 cadences; 0/3 at +3 sigma over 2 cadences, as designed
-for a 5-sigma, min-duration trigger.
+Injection check with real gaps, committed as
+`test_injected_flares_recovered_in_real_gaps` (s0006, fixed sites):
+3/3 recovered at +10% of median over 4 cadences; 0/3 at +0.1% over 2
+cadences, as designed for a 5-sigma, min-duration trigger.
 
 ## Comparison with the published TESS rows (reference only, ±120 s on starts)
 
@@ -66,10 +76,10 @@ Reference: `reference/paudel_apcol_tess.csv` (4 counterpart rows). Result:
 
 | NUV id | Published tstart | Verdict | Measured cause |
 | --- | --- | --- | --- |
-| 1 | 1473.08486 | miss | Peak cadence (dt -4 s) has QUALITY = 512, excluded by the strict cut; the epoch sits in a one-cadence coverage hole. That cadence is 1.0065x median (~6 sigma if it were good); neighbours peak at 2.0 sigma. Nearest derived event is 10.4 h away. |
-| 3 | 1482.05429 | miss | Covered, but the peak cadence is a single 2.9-sigma point (1.0056x); below the 5-sigma threshold and the 2-cadence minimum. Nearest derived event is 13.6 h away. |
-| 6 | 1484.96121 | miss | Covered; slow rise peaking at 2.9 sigma (+237 s). Below threshold. Nearest derived event is 14.6 h away. |
-| 11 | 2190.03796 | recovered flare, start outside rule | Same flare in both streams: 120 s start = peak = 2190.04132 (+290 s; peak only +50 s from published tpeak 2190.04074, amplitude 1.78% vs published 2.3%, 7 cadences, end 2190.05104); fast start 2190.04120, peak 2190.04236, 13 cadences. The rise (+50 s: 3.3 sigma, +170 s: 2.8 sigma) stays under 5 sigma, so the declared trigger fires late. |
+| 1 | 1473.08486 | miss | Peak cadence (dt -4 s) has QUALITY = 512, excluded by the strict cut; the epoch sits in a one-cadence coverage hole. That cadence is 1.0067x the good-cadence median (~6 sigma if it were good). Nearest good cadence (+116 s) is +1.5 sigma. Nearest derived event is 10.3 h away. |
+| 3 | 1482.05429 | miss | Covered, but the peak cadence (dt -4 s) is a single 2.9-sigma point (1.0058x); below the 5-sigma threshold and the 2-cadence minimum. Nearest derived event is 13.6 h away. |
+| 6 | 1484.96121 | miss | Covered; the start cadence (dt -3 s) is +1.3 sigma with a slow rise peaking at 2.9 sigma (+237 s). Below threshold. Nearest derived event is 14.6 h away. |
+| 11 | 2190.03796 | recovered flare, start outside rule | Same flare in both streams: 120 s start 2190.04062 (+230 s; peak 2190.04132, only +50 s from published tpeak 2190.04074, amplitude 1.8% vs published 2.3%, 7 cadences, end 2190.05034); fast start 2190.04108, peak 2190.04236, 13 cadences. The rise (+50 s: 3.3 sigma, +170 s: 2.8 sigma) stays under 5 sigma, so the declared trigger fires late. |
 
 Robust per-cadence noise: 0.11% (s0006), 0.10% (s0032 120 s); published
 amplitudes of rows 1/3/6 (0.3-0.8%) are therefore 3-7 sigma single points,
@@ -81,18 +91,18 @@ consistent with the misses above.
   subset: the remaining ~99 derived events are **not** false matches, they
   are TESS flares without a simultaneous Swift NUV detection. No
   false-match rate can be estimated from this reference.
-- Cross-stream duplicates by design: 18 of 28 s0032 120 s events have a
+- Cross-stream duplicates by design: 18 of 29 s0032 120 s events have a
   fast-cadence neighbour within 10 min (e.g. NUV 11 above). Streams are
   kept separate, not merged.
 - No merge rule was declared, so extended episodes fragment: e.g. 9 fast
   events in BTJD 2200.16-2200.19 (~40 min) are one decaying episode split
   by threshold dips.
 
-## Reproduce
+## Reproduce (from work/sky-overlap)
 
 ```bash
-work/.venv/bin/python -B tess_apcol.py download scope/apcol-scope.json ../cache/tess
-work/.venv/bin/python -B tess_apcol.py process ../cache/tess tess_fragments --scope scope/apcol-scope.json
-work/.venv/bin/python -B tess_apcol.py compare tess_fragments reference/paudel_apcol_tess.csv
-python3 -B -m unittest -v
+../.venv/bin/python -B tess_apcol.py download scope/apcol-scope.json ../cache/tess
+../.venv/bin/python -B tess_apcol.py process ../cache/tess tess_fragments --scope scope/apcol-scope.json
+../.venv/bin/python -B tess_apcol.py compare tess_fragments reference/paudel_apcol_tess.csv
+../.venv/bin/python -B -m unittest
 ```

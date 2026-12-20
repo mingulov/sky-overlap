@@ -74,8 +74,8 @@
     },
     "uvot_filter": "um2",
     "bytes_per_obs": "image sk 8-18MB + event uf.evt 17-36MB, ~25-55MB total",
-    "bytes_full_23obs": "25 event files fetched, 506698909 bytes total (report table); image files not needed",
-    "clock": "Swift MET in event files; convert via astropy with leapseconds; keep native ticks"
+    "clock": "Uncorrected spacecraft MET ticks kept natively (UTC-epoch label); comparisons apply per-file UTCFINIT, exact UTC->TDB, geocenter LTT; CALDB-validated to 0.11 ms; DATE-OBS not used (leap-only, ~17-21 s off)",
+    "bytes_25event_files": "25 event files fetched, 506698909 bytes total (report table); image files not needed"
   },
   "notes": [
     "Sesame name resolver (CDS + Harvard) timed out for astroquery; used explicit coordinates everywhere.",

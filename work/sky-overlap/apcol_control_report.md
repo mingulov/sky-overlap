@@ -8,14 +8,15 @@ event-file GTIs (51 intervals, 17.712 h).
 
 ## Method
 
-`joint_control.py` converts each Swift onset from native MET ticks to
-BTJD with `swift_apcol.met_to_bjd_tdb` (geocenter approximation, ~2 ms
-error, negligible against 300 s) and emits one window per onset per
-TESS stream in native BTJD microseconds. Streams keep their own
-clocks; conversion happens explicitly in the script, never by
-relabeling. Index built from concatenated fragments (124 events,
-4858 coverage rows, 5 groups); shell `head`/`tail` concat verified
-byte-identical in match output to a newline-normalizing concat.
+`joint_control.py` reads corrected onset BJDs from the pipeline's BJD
+sidecar (`events_swift_bjd.csv`; per-file UTCFINIT clock correction,
+exact UTC to TDB conversion, geocenter barycentric term) and emits
+one +/-300 s window per onset per TESS stream in native BTJD
+microseconds. Streams keep their own clocks; conversion happens
+explicitly in the pipeline, never by relabeling. Index built from
+concatenated fragments (124 events, 4858 coverage rows, 5 groups);
+shell `head`/`tail` concat verified byte-identical in match output
+to a newline-normalizing concat.
 
 ## Result (16 windows)
 
@@ -28,14 +29,15 @@ byte-identical in match output to a newline-normalizing concat.
 | sw_00094128007_01 (UV7a) | full / 0 | none / 0 |
 | sw_00094128007_02 (UV7b split) | full / 0 | none / 0 |
 | sw_00095733003_01 (UV11) | full / 1 (tess_spoc_120s_033) | partial / 1 (tess_spoc_20s_025) |
-| sw_00095733012_01 (UV15) | full / 0 | full / 0 |
+| sw_00095733012_01 (UV15) | full / 0 | partial / 0 |
 
 One coincidence in eight: the largest flare (UV11), with the TESS 120 s
-start 45 s after the Swift onset. The 20 s stream covers only the
+start 20 s after the Swift onset. The 20 s stream covers only the
 sector-32 epoch, so its six `none` rows are correct no-coverage
 verdicts, and the per-query `joint.py` nulls for those rows are
-unknown-not-null semantics. The UV15 row (full/full, 0/0) is a genuine
-joint non-detection.
+unknown-not-null semantics. The UV15 row keeps its genuine 120 s non-detection (full/0); the 20 s
+verdict moved from full to partial because the corrected (-21 s)
+onset shifted the window edge onto a coverage boundary.
 
 ## Consistency with the per-band reports
 
@@ -51,7 +53,7 @@ either freeze.
 ## Reproduce (from work/sky-overlap)
 
 ```bash
-/work/star/work/.venv/bin/python -B joint_control.py events_swift.csv joint_windows.csv
+../.venv/bin/python -B joint_control.py events_swift_bjd.csv joint_windows.csv
 head -1 tess_fragments/events.csv > ev.csv && tail -n +2 tess_fragments/events.csv >> ev.csv && tail -n +2 events_swift.csv >> ev.csv
 head -1 tess_fragments/coverage.csv > cov.csv && tail -n +2 tess_fragments/coverage.csv >> cov.csv && tail -n +2 coverage_swift.csv >> cov.csv
 workdir=$(mktemp -d)
