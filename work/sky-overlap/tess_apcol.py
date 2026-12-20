@@ -124,9 +124,12 @@ def download_needed(scope_path, cache_dir):
         entry = {"key": key, "filename": filename, "url": url,
                  "bytes": dest.stat().st_size, "sha256": sha256_of(dest)}
         manifest["files"].append(entry)
-    with open(cache_dir / "manifest.json", "w") as f:
+    import os
+    tmp = cache_dir / "manifest.json.tmp"
+    with open(tmp, "w") as f:
         json.dump(manifest, f, indent=2)
         f.write("\n")
+    os.replace(tmp, cache_dir / "manifest.json")
     return manifest
 
 
@@ -153,6 +156,8 @@ def read_lightcurve(path):
     if timepixr is None or abs(float(timepixr) - 0.5) > 1e-9:
         raise ValueError(f"{path}: unexpected TIMEPIXR {timepixr!r}; "
                          "pipeline implements the mid-cadence convention")
+    if timedel_days is None:
+        raise ValueError(f"{path}: missing TIMEDEL; bin edges need it")
     dt = np.diff(time[np.isfinite(time)])
     dt = dt[dt > 0]
     cadence_sec = float(np.median(dt)) * 86400.0 if len(dt) else float("nan")

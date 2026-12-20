@@ -234,9 +234,13 @@ class FitsIOTests(unittest.TestCase):
         from astropy.io import fits
 
         t, flux, qual = synth_arrays(n=500)
+        variants = [(None, 120 / 86400, "no-pixr"),
+                    (0.0, 120 / 86400, "pixr0"),
+                    (1.0, 120 / 86400, "pixr1"),
+                    (0.5, None, "no-timedel")]
         with tempfile.TemporaryDirectory() as tmp:
-            for pixr in (None, 0.0, 1.0):
-                path = Path(tmp) / f"bad_{pixr}.fits"
+            for pixr, timedel, tag in variants:
+                path = Path(tmp) / f"bad_{tag}.fits"
                 hdu = fits.BinTableHDU.from_columns([
                     fits.Column(name="TIME", format="D", array=t),
                     fits.Column(name="SAP_FLUX", format="D", array=flux),
@@ -245,9 +249,10 @@ class FitsIOTests(unittest.TestCase):
                 hdu.header["TICID"] = 160329609
                 if pixr is not None:
                     hdu.header["TIMEPIXR"] = pixr
-                hdu.header["TIMEDEL"] = 120 / 86400
+                if timedel is not None:
+                    hdu.header["TIMEDEL"] = timedel
                 fits.HDUList([fits.PrimaryHDU(), hdu]).writeto(path)
-                with self.assertRaises(ValueError, msg=pixr):
+                with self.assertRaises(ValueError, msg=tag):
                     ta.read_lightcurve(path)
 
 

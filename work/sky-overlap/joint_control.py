@@ -26,6 +26,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
 import tess_apcol as ta
+import swift_apcol as sa
 
 HALF_WINDOW_S = 300.0
 US_PER_DAY = Decimal(86_400_000_000)
@@ -34,10 +35,29 @@ STREAMS = (ta.STREAM_120S, ta.STREAM_20S)
 
 def main():
     bjd_path, out_path = Path(sys.argv[1]), Path(sys.argv[2])
+    stem = bjd_path.stem
+    if not stem.endswith("_bjd"):
+        raise ValueError(f"sidecar name must end with _bjd.csv: {bjd_path}")
+    frag_path = bjd_path.parent / (stem[:-len("_bjd")] + ".csv")
+    frag = {}
+    with open(frag_path, newline="") as f:
+        for row in csv.DictReader(f):
+            if row["stream"] == sa.STREAM_ONSET:
+                frag[row["event_id"]] = int(row["start_us"])
     onsets = []
     with open(bjd_path, newline="") as f:
         for row in csv.DictReader(f):
+            met_us = int(round(float(row["onset_met"]) * 1_000_000))
+            if row["event_id"] not in frag:
+                raise ValueError(f"sidecar event missing from {frag_path}: "
+                                 f"{row['event_id']}")
+            if abs(frag[row["event_id"]] - met_us) > 1:
+                raise ValueError(f"sidecar/fragment MET mismatch: "
+                                 f"{row['event_id']}")
             onsets.append((row["event_id"], float(row["onset_bjd"])))
+    if set(frag) != {e for e, _ in onsets}:
+        raise ValueError(f"sidecar/fragment id sets differ: {frag_path} "
+                         f"vs {bjd_path}")
     with open(out_path, "w", newline="") as f:
         w = csv.writer(f, lineterminator="\n")
         w.writerow(["target", "stream", "clock", "lo_us", "hi_us",

@@ -218,6 +218,6 @@ comparison and the joint windows.
 
 ## Suite
 
-65 tests OK on the venv interpreter (11 pre-existing + 18 TESS + 36
-Swift); the numpy-only subset (53 tests) passes on stock python3
-with astropy-gated skips.
+70 tests OK on the venv interpreter (11 pre-existing + 18 TESS +
+38 Swift + 3 joint); stock python3 runs the same 70 with 56
+passed and 14 astropy-gated skips (4 TESS + 10 Swift).

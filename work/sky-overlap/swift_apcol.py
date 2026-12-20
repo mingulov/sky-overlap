@@ -315,6 +315,16 @@ def read_event_file(path):
         if float(hdr.get("MJDREFI", MJDREFI)) != MJDREFI:
             raise ValueError(f"{path}: unexpected MJDREFI "
                              f"{hdr.get('MJDREFI')}")
+        for key in ("TCROT6", "TCROT7", "CROTA6", "CROTA7"):
+            if key in hdr and float(hdr[key]) != 0.0:
+                raise ValueError(f"{path}: rotated WCS ({key}={hdr[key]}); "
+                                 "pipeline implements unrotated TAN only")
+        pc_expected = {(1, 6): 1.0, (2, 6): 0.0, (1, 7): 0.0, (2, 7): 1.0}
+        for (i, j), want in pc_expected.items():
+            got = float(hdr.get(f"TPC{i}_{j}", want))
+            if got != want:
+                raise ValueError(f"{path}: rotated WCS (TPC{i}_{j}={got}); "
+                                 "pipeline implements unrotated TAN only")
         if "STDGTI" in f:
             gti_hdu, gti_source = f["STDGTI"].data, "STDGTI"
         else:
@@ -536,6 +546,7 @@ def download_url(url, dest):
 def download_all(cache_dir):
     """Fetch every OBS event file; write manifest.json; return entries."""
     import json
+    import os
     cache_dir = Path(cache_dir)
     manifest = []
     for o in OBS:
@@ -543,9 +554,11 @@ def download_all(cache_dir):
         manifest.append({"obsid": o["obsid"], "url": rec["url"],
                          "bytes": rec["bytes"], "sha256": rec["sha256"],
                          "cached": rec["cached"]})
-    with open(cache_dir / "manifest.json", "w") as f:
+    tmp = cache_dir / "manifest.json.tmp"
+    with open(tmp, "w") as f:
         json.dump(manifest, f, indent=2)
         f.write("\n")
+    os.replace(tmp, cache_dir / "manifest.json")
     return manifest
 
 

@@ -97,6 +97,13 @@ class ClockTests(unittest.TestCase):
         self.assertEqual((day.year, day.month, day.day), (2001, 1, 1))
         self.assertAlmostEqual(mjd % 1, 0.0, places=12)
 
+    def test_met_to_mjd_utc_caldb_vector(self):
+        # CALDB-anchored vector (swclockcor20041120v175): TSTART of obs
+        # 00095733003 with the CALDB offset at that MET. Pins the epoch,
+        # sign, and divisor without needing the cache.
+        mjd = sa.met_to_mjd_utc(628951796.22956, -26.10593)
+        self.assertAlmostEqual(mjd, 59189.534376431, places=9)
+
 
 class GtiTests(unittest.TestCase):
     def test_merge_keeps_gaps(self):
@@ -460,6 +467,28 @@ class PipelineTests(unittest.TestCase):
             fits.HDUList([fits.PrimaryHDU(), ev]).writeto(path)
             with self.assertRaisesRegex(ValueError, "no STDGTI"):
                 sa.read_event_file(path)
+
+    def test_rotated_wcs_raises_clear_error(self):
+        from astropy.io import fits
+        z = np.zeros(10, dtype=np.int16)
+        cols = [fits.Column(name="TIME", format="1D",
+                            array=np.arange(10, dtype=float)),
+                fits.Column(name="X", format="1I", array=z),
+                fits.Column(name="Y", format="1I", array=z),
+                fits.Column(name="QUALITY", format="1I", array=z)]
+        with tempfile.TemporaryDirectory() as tmp:
+            for key, val in (("TCROT6", 5.0), ("TPC1_6", 0.9)):
+                path = Path(tmp) / f"rot_{key}.evt"
+                ev = fits.BinTableHDU.from_columns(cols, name="EVENTS")
+                ev.header["UTCFINIT"] = -22.0
+                ev.header[key] = val
+                gti = fits.BinTableHDU.from_columns([
+                    fits.Column(name="START", format="1D", array=[0.0]),
+                    fits.Column(name="STOP", format="1D", array=[9.0])],
+                    name="STDGTI")
+                fits.HDUList([fits.PrimaryHDU(), ev, gti]).writeto(path)
+                with self.assertRaisesRegex(ValueError, "rotated WCS"):
+                    sa.read_event_file(path)
 
 
 if __name__ == "__main__":
