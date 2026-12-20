@@ -1,0 +1,38 @@
+{
+  "E": {
+    "ra_deg": 91.25776200323612,
+    "dec_deg": -34.559937,
+    "n_files": 25,
+    "exposure_s": 63761.584079146385,
+    "quiescent_median": -0.021771959046092873,
+    "clean": true,
+    "n_triggers": 0
+  },
+  "N": {
+    "ra_deg": 91.217286,
+    "dec_deg": -34.52660366666667,
+    "n_files": 25,
+    "exposure_s": 63761.584079146385,
+    "quiescent_median": -0.029029278728123827,
+    "clean": true,
+    "n_triggers": 0
+  },
+  "S": {
+    "ra_deg": 91.217286,
+    "dec_deg": -34.59327033333333,
+    "n_files": 25,
+    "exposure_s": 63761.584079146385,
+    "quiescent_median": -0.029029278728123827,
+    "clean": true,
+    "n_triggers": 0
+  },
+  "W": {
+    "ra_deg": 91.17680999676388,
+    "dec_deg": -34.559937,
+    "n_files": 25,
+    "exposure_s": 63761.584079146385,
+    "quiescent_median": -0.021771959046092873,
+    "clean": true,
+    "n_triggers": 0
+  }
+}
