@@ -120,3 +120,46 @@ Reproduce (from `work/sky-overlap` on this branch):
 ```bash
 ../.venv/bin/python -B -c "import swift_apcol as sa; print(sa.run_pipeline('../cache/swift', 'events_swift_v3.csv', 'coverage_swift_v3.csv', screen='mission'))"
 ```
+
+## Eng-3: TESS missing-row gaps
+
+**Bug.** Gap detection keyed on row adjacency plus a factor-3 time
+step, so a deleted row (2-cadence step, no filler) was bridged: the
+review's synthetic yields 1 trigger and 24,120 s of coverage for
+24,000 s of data. CADENCENO was never read.
+
+**Fix.** One shared boundary helper, `gap_segments`: splits on row
+gaps, time steps over 1.5 cadences, and CADENCENO jumps. Coverage and
+detection runs both use it; CADENCENO is a required column (fail
+closed). 1.5 cadences is safe by measurement: adjacent good rows step
+at most 1.0000 cadences on all cached files, so clock jitter never
+splits while any missing row does. The old threshold test pinned the
+bridging behavior; it now pins the split, flagged as a contract change.
+
+**Deliberate deviation: trend boundaries.** Applying the identical
+fine-grained boundaries to the rolling-median trend destroys it: the
+20 s stream fragments into ~16-point segments (median; zero reach the
+541-point window) and the trend absorbs real flares — 51→6 events,
+including the UV11 20 s counterpart confirmed by the 120 s stream and
+Swift. A single flagged row is present-but-bad (no level information);
+only a *deleted* row marks a true time discontinuity. So the trend
+uses `trend_segments`, which splits only where adjacent good rows jump
+in time or cadence number, and bridges bad rows. The missing-row
+boundary itself is identical across coverage, detrending and
+detection; the synthetic now yields 0 triggers and exactly 24,000 s.
+
+**Re-run (3 files).** Byte-identical events and coverage: real files
+contain no missing rows (max adjacent good-row step 1.0000 cadences,
+CADENCENO contiguous everywhere), so no v2 TESS tables are committed —
+the v1 fragments stand, reproduced by the revised code. Seven new
+tests (split threshold, exact coverage cost, cadence-ID path,
+run breaking, both segment helpers, cross-gap detrend invariance,
+required column).
+
+Reproduce (from `work/sky-overlap` on this branch):
+
+```bash
+D=$(mktemp -d)
+../.venv/bin/python -B -c "import tess_apcol as ta; ta.process_cache('../cache/tess', '$D/v2', scope_path='scope/apcol-scope.json')"
+cmp $D/v2/events.csv tess_fragments/events.csv && cmp $D/v2/coverage.csv tess_fragments/coverage.csv && echo BYTE_IDENTICAL
+```

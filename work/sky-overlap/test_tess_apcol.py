@@ -90,17 +90,52 @@ class CoverageTests(unittest.TestCase):
         self.assertFalse(any(lo <= bad_start < hi for lo, hi in cov))
 
     def test_cadence_gap_splitting_threshold(self):
-        # Interruption shorter than 3 cadences does not split.
+        # CONTRACT CHANGE (review sky-overlap-next.md item 3): a single
+        # missing cadence (2-cadence time step) MUST split. The old
+        # factor-3 rule bridged deleted rows, counting unobserved time
+        # as covered. Split threshold is 1.5 cadences: real adjacent
+        # good rows step at most 1.0000 cadences on all cached files,
+        # so clock jitter never splits while any missing row does.
         dt = 120 / 86400
         t = 1473.0 + np.arange(100) * dt
         t[50:] += 2 * dt  # 2-cadence hiccup: single missing cadence
         good = np.ones(100, bool)
         cov = ta.build_coverage(t, good, dt)
-        self.assertEqual(len(cov), 1)
+        self.assertEqual(len(cov), 2)
         t2 = 1473.0 + np.arange(100) * dt
         t2[50:] += 10 * dt
         cov2 = ta.build_coverage(t2, good, dt)
         self.assertEqual(len(cov2), 2)
+        # Clock jitter below 1.5 cadences still does not split.
+        t3 = 1473.0 + np.arange(100) * dt
+        t3[50:] += 0.2 * dt
+        cov3 = ta.build_coverage(t3, good, dt)
+        self.assertEqual(len(cov3), 1)
+
+    def test_missing_row_costs_no_coverage(self):
+        # The review's synthetic: one deleted 120 s row must cost
+        # exactly its 120 s (24,000 s covered, not 24,120 s).
+        dt = 120 / 86400
+        t = 1473.0 + np.arange(200) * dt
+        t[100:] += dt
+        good = np.ones(200, bool)
+        cov = ta.build_coverage(t, good, dt)
+        total = sum((b - a) / 1e6 for a, b in cov)
+        self.assertEqual(len(cov), 2)
+        self.assertAlmostEqual(total, 24000.0, places=3)
+
+    def test_cadence_id_gap_splits(self):
+        # CADENCENO jumps split even when timestamps look contiguous.
+        dt = 120 / 86400
+        t = 1473.0 + np.arange(200) * dt
+        cad = np.arange(200)
+        cad[100:] += 1  # one cadence number skipped, no time jump
+        good = np.ones(200, bool)
+        cov = ta.build_coverage(t, good, dt, cadence_no=cad)
+        self.assertEqual(len(cov), 2)
+        # Without the IDs the same timestamps do not split.
+        cov2 = ta.build_coverage(t, good, dt)
+        self.assertEqual(len(cov2), 1)
 
     def test_coverage_uses_bin_edges(self):
         # TIME stamps the bin center (TIMEPIXR 0.5): block bounds are the
@@ -148,6 +183,75 @@ class DetectionTests(unittest.TestCase):
         self.assertEqual(len(ta.build_coverage(t, good, dt)), 2)
         events = ta.detect_flares(t, flux, good, cadence_sec=120.0)
         self.assertEqual(events, [])
+
+    def test_missing_row_breaks_detection_run(self):
+        # The review's synthetic: two bright samples flanking a deleted
+        # row are singletons, not a 2-point event.
+        dt = 120 / 86400
+        t = 1473.0 + np.arange(200) * dt
+        t[100:] += dt
+        good = np.ones(200, bool)
+        rng = np.random.default_rng(42)
+        flux = 1000.0 + rng.normal(0, 1.0, 200)
+        flux[99:101] += 60.0
+        events = ta.detect_flares(t, flux, good, 120, cadence_days=dt)
+        self.assertEqual(events, [])
+
+    def test_gap_segments_split_at_gaps(self):
+        # The shared boundary helper used by coverage, detrending and
+        # detection: splits on row gaps, time steps and cadence jumps.
+        dt = 120 / 86400
+        t = 1473.0 + np.arange(200) * dt
+        t[100:] += dt  # single missing row
+        idx = np.flatnonzero(np.ones(200, bool))
+        segs = ta.gap_segments(idx, t, dt)
+        self.assertEqual(segs, [(0, 100), (100, 200)])
+        cad = np.arange(200)
+        cad[150:] += 5
+        segs = ta.gap_segments(idx, t, dt, cadence_no=cad)
+        self.assertEqual(segs, [(0, 100), (100, 150), (150, 200)])
+
+    def test_trend_segments_bridge_bad_rows(self):
+        # The trend bridges present-but-bad rows (flagged row between
+        # good rows: non-adjacent, 2-cadence step) and splits only at
+        # true discontinuities (adjacent rows jumping in time/cadence).
+        # Splitting the trend at every flagged row would starve the
+        # ~window-point median and absorb real flares.
+        dt = 120 / 86400
+        t = 1473.0 + np.arange(200) * dt
+        good = np.ones(200, bool)
+        good[100] = False  # single flagged row, present in the file
+        idx = np.flatnonzero(good)
+        self.assertEqual(ta.trend_segments(idx, t, dt), [(0, 199)])
+        t2 = 1473.0 + np.arange(200) * dt
+        t2[100:] += dt  # deleted row: adjacent rows, jumped time
+        idx2 = np.flatnonzero(np.ones(200, bool))
+        self.assertEqual(ta.trend_segments(idx2, t2, dt),
+                         [(0, 100), (100, 200)])
+
+    def test_detrending_ignores_data_across_gaps(self):
+        # A flare just after a downlink gap is found identically with
+        # or without the pre-gap data: detrending must not leak across
+        # gap boundaries.
+        dt = 120 / 86400
+        rng = np.random.default_rng(11)
+        n1, n2 = 300, 300
+        t1 = 1473.0 + np.arange(n1) * dt
+        flux1 = np.linspace(1000.0, 1100.0, n1) + rng.normal(0, 1.0, n1)
+        t2 = t1[-1] + 50 * dt + np.arange(n2) * dt
+        flux2 = 1000.0 + rng.normal(0, 1.0, n2)
+        flux2[5:9] += 40.0
+        t = np.concatenate([t1, t2])
+        flux = np.concatenate([flux1, flux2])
+        good = np.ones(n1 + n2, bool)
+        full = ta.detect_flares(t, flux, good, cadence_sec=120.0,
+                                cadence_days=dt)
+        seg = ta.detect_flares(t2, flux2, np.ones(n2, bool),
+                               cadence_sec=120.0, cadence_days=dt)
+        self.assertEqual(len(seg), 1)
+        self.assertEqual(len(full), 1)
+        self.assertEqual(full[0]["start_us"], seg[0]["start_us"])
+        self.assertEqual(full[0]["end_us"], seg[0]["end_us"])
 
 
 class FragmentTests(unittest.TestCase):
@@ -220,6 +324,9 @@ class FitsIOTests(unittest.TestCase):
                 fits.Column(name="TIME", format="D", array=t),
                 fits.Column(name="SAP_FLUX", format="D", array=flux),
                 fits.Column(name="QUALITY", format="J", array=qual),
+                fits.Column(name="CADENCENO", format="J",
+                            array=np.arange(2_000_000,
+                                            2_000_000 + len(t))),
             ])
             hdu.header["TICID"] = 160329609
             hdu.header["TIMEPIXR"] = 0.5
@@ -232,6 +339,8 @@ class FitsIOTests(unittest.TestCase):
         np.testing.assert_allclose(lc["flux"], flux, equal_nan=True)
         self.assertEqual(lc["ticid"], 160329609)
         self.assertEqual(lc["timepixr"], 0.5)
+        np.testing.assert_array_equal(
+            lc["cadence_no"], np.arange(2_000_000, 2_000_000 + len(t)))
 
     def test_timepixr_convention_asserted(self):
         from astropy.io import fits
@@ -248,6 +357,9 @@ class FitsIOTests(unittest.TestCase):
                     fits.Column(name="TIME", format="D", array=t),
                     fits.Column(name="SAP_FLUX", format="D", array=flux),
                     fits.Column(name="QUALITY", format="J", array=qual),
+                    fits.Column(name="CADENCENO", format="J",
+                                array=np.arange(2_000_000,
+                                                2_000_000 + len(t))),
                 ])
                 hdu.header["TICID"] = 160329609
                 hdu.header["TIMESYS"] = "TDB"
@@ -270,6 +382,9 @@ class FitsIOTests(unittest.TestCase):
                 fits.Column(name="TIME", format="D", array=time),
                 fits.Column(name="SAP_FLUX", format="D", array=flux),
                 fits.Column(name="QUALITY", format="J", array=qual),
+                fits.Column(name="CADENCENO", format="J",
+                            array=np.arange(2_000_000,
+                                            2_000_000 + len(time))),
             ])
             hdu.header["TICID"] = 160329609
             hdu.header["TIMEPIXR"] = 0.5
@@ -303,6 +418,26 @@ class FitsIOTests(unittest.TestCase):
             make(nan, time=np.full(500, np.nan))
             with self.assertRaises(ValueError, msg="nan-time"):
                 ta.read_lightcurve(nan)
+
+    def test_missing_cadenceno_raises(self):
+        from astropy.io import fits
+
+        t, flux, qual = synth_arrays(n=500)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "nocad.fits"
+            hdu = fits.BinTableHDU.from_columns([
+                fits.Column(name="TIME", format="D", array=t),
+                fits.Column(name="SAP_FLUX", format="D", array=flux),
+                fits.Column(name="QUALITY", format="J", array=qual),
+            ])
+            hdu.header["TICID"] = 160329609
+            hdu.header["TIMEPIXR"] = 0.5
+            hdu.header["TIMEDEL"] = 120 / 86400
+            hdu.header["TIMESYS"] = "TDB"
+            hdu.header["TIMEREF"] = "SOLARSYSTEM"
+            fits.HDUList([fits.PrimaryHDU(), hdu]).writeto(path)
+            with self.assertRaisesRegex(ValueError, "CADENCENO"):
+                ta.read_lightcurve(path)
 
 
 class DownloadTests(unittest.TestCase):
