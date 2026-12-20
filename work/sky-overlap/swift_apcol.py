@@ -272,37 +272,43 @@ def bin_lightcurve(t, x, y, cx, cy, gti, deadc=1.0):
 
 
 def detect_events(lc):
-    """Runs of >=2 candidate bins merged across gaps < 60 s."""
+    """Runs of >=2 consecutive candidate bins, merged across short gaps.
+
+    A candidate bin is valid and above threshold. A run needs >=2
+    consecutive candidate bins; runs merge only across observed
+    (all-valid) gaps strictly shorter than 60 s. Records the
+    above-threshold bin count and the elapsed duration.
+    """
     p = PROTOCOL
     cand = lc["valid"] & (lc["rate"] > lc["quiescent"] + p["sigma_thresh"] * lc["sigma"])
     edges = lc["edges"]
-    bin_s = edges[1] - edges[0]
-    max_gap_bins = int(round(p["merge_gap_s"] / bin_s))
-    runs, start = [], None
     idx = np.flatnonzero(cand)
-    for i in idx:
-        if start is None:
-            start, prev = i, i
-        elif i - prev - 1 <= max_gap_bins:
-            prev = i
-        else:
-            runs.append((start, prev))
-            start, prev = i, i
-    if start is not None:
-        runs.append((start, prev))
+    if not len(idx):
+        return []
+    runs = []
+    for group in np.split(idx, np.flatnonzero(np.diff(idx) > 1) + 1):
+        if len(group) < p["min_bins"]:
+            continue
+        a, b = group[0], group[-1] + 1
+        if runs:
+            left, prev = runs[-1]
+            if edges[a] - edges[prev] < p["merge_gap_s"] \
+                    and lc["valid"][prev:a].all():
+                runs[-1] = (left, b)
+                continue
+        runs.append((a, b))
     events = []
     for a, b in runs:
-        if b - a + 1 < p["min_bins"]:
-            continue
-        seg = slice(a, b + 1)
+        seg = slice(a, b)
         peak_bin = a + int(np.argmax(lc["rate"][seg]))
         events.append({
             "onset_met": float(edges[a]),
             "peak_met": float((edges[peak_bin] + edges[peak_bin + 1]) / 2),
-            "end_met": float(edges[b + 1]),
+            "end_met": float(edges[b]),
             "peak_rate": float(lc["rate"][peak_bin]),
             "quiescent": float(lc["quiescent"]),
-            "nbins": int(b - a + 1),
+            "nbins": int(cand[a:b].sum()),
+            "duration_s": float(edges[b] - edges[a]),
         })
     return events
 

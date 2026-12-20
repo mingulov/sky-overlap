@@ -223,6 +223,56 @@ class DetectionTests(unittest.TestCase):
         lc = sa.bin_lightcurve(kt, kx, ky, 2000.0, 2000.0, self.GTI)
         self.assertEqual(sa.detect_events(lc), [])
 
+    @staticmethod
+    def _lc(rate, valid=None, bin_s=10.0, quiescent=0.0):
+        rate = np.asarray(rate, dtype=float)
+        n = len(rate)
+        edges = np.arange(n + 1, dtype=float) * bin_s
+        if valid is None:
+            valid = np.ones(n, bool)
+        return {"rate": rate, "valid": np.asarray(valid, bool),
+                "edges": edges, "quiescent": float(quiescent),
+                "sigma": np.ones(n)}
+
+    def test_isolated_spikes_never_merge(self):
+        # Two single above-threshold bins must not form an event, at any
+        # separation: a run needs >=2 consecutive candidate bins first.
+        for gap_bins in (1, 6):
+            rate = np.zeros(2 + gap_bins)
+            rate[0] = rate[-1] = 10.0
+            events = sa.detect_events(self._lc(rate))
+            self.assertEqual(events, [], f"gap {gap_bins} bins")
+
+    def test_exact_60s_gap_does_not_merge(self):
+        # The merge rule is strictly shorter than 60 s.
+        rate = np.array([10., 10.] + [0.] * 6 + [10., 10.])
+        events = sa.detect_events(self._lc(rate))
+        self.assertEqual(len(events), 2)
+
+    def test_short_valid_gap_merges(self):
+        # Positive control: 50 s of observed gap still merges.
+        rate = np.array([10., 10.] + [0.] * 5 + [10., 10.])
+        events = sa.detect_events(self._lc(rate))
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0]["nbins"], 4)
+        self.assertAlmostEqual(events[0]["duration_s"], 90.0)
+
+    def test_invalid_bins_block_merge(self):
+        rate = np.array([10., 10.] + [0.] * 5 + [10., 10.])
+        valid = np.ones(len(rate), bool)
+        valid[2:7] = False
+        events = sa.detect_events(self._lc(rate, valid))
+        self.assertEqual(len(events), 2)
+
+    def test_event_records_counts_and_duration(self):
+        rate = np.array([10., 12., 11.] + [0.] * 20)
+        events = sa.detect_events(self._lc(rate))
+        self.assertEqual(len(events), 1)
+        ev = events[0]
+        self.assertEqual(ev["nbins"], 3)
+        self.assertAlmostEqual(ev["duration_s"], 30.0)
+        self.assertAlmostEqual(ev["end_met"] - ev["onset_met"], 30.0)
+
 
 class FragmentTests(unittest.TestCase):
     def test_fragments_build_and_match(self):
