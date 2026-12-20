@@ -48,6 +48,8 @@ CLOCK_INFO = {
     "corrections": "barycentric light-travel correction applied by the "
                    "SPOC pipeline (direction-specific, per target)",
     "source_column": "TIME of the SPOC lightcurve FITS files",
+    "timestamp_convention": "TIMEPIXR = 0.5 (TIME stamps the bin center; "
+                            "asserted per file); bin edges from TIMEDEL",
     "storage": "signed int64 microseconds of the native BTJD day count",
 }
 
@@ -98,15 +100,27 @@ def download_needed(scope_path, cache_dir):
         url = MAST_DOWNLOAD + filename
         dest = cache_dir / filename
         if not dest.exists():
+            import os
+            import tempfile
             req = urllib.request.Request(url, headers={"User-Agent":
                                                          "sky-overlap/1.0"})
-            with urllib.request.urlopen(req, timeout=300) as resp, \
-                    open(dest, "wb") as out:
-                while True:
-                    block = resp.read(1 << 20)
-                    if not block:
-                        break
-                    out.write(block)
+            fd, tmp = tempfile.mkstemp(dir=cache_dir,
+                                       prefix=dest.name + ".part")
+            try:
+                with urllib.request.urlopen(req, timeout=300) as resp, \
+                        open(fd, "wb") as out:
+                    while True:
+                        block = resp.read(1 << 20)
+                        if not block:
+                            break
+                        out.write(block)
+                os.replace(tmp, dest)
+            except BaseException:
+                try:
+                    os.unlink(tmp)
+                except OSError:
+                    pass
+                raise
         entry = {"key": key, "filename": filename, "url": url,
                  "bytes": dest.stat().st_size, "sha256": sha256_of(dest)}
         manifest["files"].append(entry)
@@ -132,11 +146,25 @@ def read_lightcurve(path):
         flux = np.asarray(data[FLUX_COLUMN], dtype=np.float64)
         quality = np.asarray(data["QUALITY"], dtype=np.int64)
         ticid = header.get("TICID")
+        timepixr = header.get("TIMEPIXR")
+        timedel_days = header.get("TIMEDEL")
+        timeref = header.get("TIMEREF")
+        timesys = header.get("TIMESYS")
+    if timepixr is None or abs(float(timepixr) - 0.5) > 1e-9:
+        raise ValueError(f"{path}: unexpected TIMEPIXR {timepixr!r}; "
+                         "pipeline implements the mid-cadence convention")
     dt = np.diff(time[np.isfinite(time)])
     dt = dt[dt > 0]
     cadence_sec = float(np.median(dt)) * 86400.0 if len(dt) else float("nan")
+    if timedel_days is not None and np.isfinite(cadence_sec):
+        expect = float(timedel_days) * 86400.0
+        if abs(cadence_sec - expect) / expect > 0.01:
+            raise ValueError(f"{path}: median cadence {cadence_sec:.3f}s "
+                             f"disagrees with TIMEDEL {expect:.3f}s")
     return {"time": time, "flux": flux, "quality": quality,
             "cadence_sec": cadence_sec, "ticid": ticid,
+            "timepixr": 0.5, "timedel_days": timedel_days,
+            "timeref": timeref, "timesys": timesys,
             "filename": Path(path).name}
 
 
@@ -153,27 +181,29 @@ def good_mask(time, flux, quality):
     return (np.isfinite(time) & np.isfinite(flux) & (quality == 0))
 
 
-def build_coverage(time, good, cadence_days):
+def build_coverage(time, good, cadence_days, timepixr=0.5):
     """Half-open [lo, hi) coverage in int microseconds of native BTJD.
 
-    One interval per maximal block of consecutive good cadences; a block
-    splits when the step exceeds GAP_SPLIT_FACTOR times the nominal
-    cadence. Each block covers [first cadence, last cadence + 1 cadence).
+    TIME stamps the bin center (TIMEPIXR, asserted 0.5 on read). Each
+    block covers [first center - pixr * cadence,
+    last center + (1 - pixr) * cadence). A block splits at every unusable
+    cadence (non-adjacent good rows) and at time gaps wider than
+    GAP_SPLIT_FACTOR cadences (missing rows).
     """
     idx = np.flatnonzero(good)
     if not len(idx):
         return []
-    cadence_us = int(Decimal(str(cadence_days)) * US_PER_DAY)
+    pixr = Decimal(str(timepixr))
+    cadd = Decimal(str(cadence_days))
     steps = np.diff(time[idx])
-    # Split at every unusable cadence (non-adjacent good rows) and at
-    # time gaps wider than GAP_SPLIT_FACTOR cadences (missing rows).
     breaks = np.flatnonzero((np.diff(idx) > 1)
                             | (steps > GAP_SPLIT_FACTOR * cadence_days))
     bounds = np.concatenate(([0], breaks + 1, [len(idx)]))
     out = []
     for a, b in zip(bounds[:-1], bounds[1:]):
-        lo = btjd_to_us(time[idx[a]])
-        hi = btjd_to_us(time[idx[b - 1]]) + cadence_us
+        lo = btjd_to_us(Decimal(str(time[idx[a]])) - pixr * cadd)
+        hi = btjd_to_us(Decimal(str(time[idx[b - 1]]))
+                        + (1 - pixr) * cadd)
         out.append((lo, hi))
     return out
 
@@ -186,9 +216,17 @@ def rolling_median(x, window):
     return np.median(view, axis=-1)
 
 
-def detect_flares(time, flux, good, cadence_sec):
+def detect_flares(time, flux, good, cadence_sec, timepixr=0.5,
+                  cadence_days=None):
     """Run the declared detection protocol. Returns event dicts with
-    start_us/peak_us/end_us in int microseconds of native BTJD."""
+    start_us/peak_us/end_us in int microseconds of native BTJD.
+
+    TIME stamps the bin center: onset is the first above-threshold bin's
+    left edge, end the last bin's right edge, peak the peak bin's center.
+    Runs never bridge time gaps (same step limit as coverage).
+    """
+    if cadence_days is None:
+        cadence_days = cadence_sec / 86400.0
     fast = cadence_sec < 60.0
     window = DETREND_WINDOW_20S if fast else DETREND_WINDOW_120S
     min_pts = MIN_POINTS_20S if fast else MIN_POINTS_120S
@@ -203,7 +241,8 @@ def detect_flares(time, flux, good, cadence_sec):
     if not np.isfinite(sigma) or sigma <= 0:
         return []
     above = resid > SIGMA_THRESHOLD * sigma
-    cadence_us = int(Decimal(str(cadence_sec / 86400.0)) * US_PER_DAY)
+    pixr = Decimal(str(timepixr))
+    cadd = Decimal(str(cadence_days))
     events = []
     i = 0
     while i < len(idx):
@@ -211,16 +250,21 @@ def detect_flares(time, flux, good, cadence_sec):
             i += 1
             continue
         j = i
-        # Consecutive in the good subseries AND adjacent in the file.
+        # Consecutive in the good subseries, adjacent in the file, and
+        # close in time (no bridging across missing-row gaps).
         while (j + 1 < len(idx) and above[j + 1]
-               and idx[j + 1] == idx[j] + 1):
+               and idx[j + 1] == idx[j] + 1
+               and time[idx[j + 1]] - time[idx[j]]
+               <= GAP_SPLIT_FACTOR * cadence_days):
             j += 1
         if j - i + 1 >= min_pts:
             peak = i + int(np.argmax(resid[i:j + 1]))
             events.append({
-                "start_us": btjd_to_us(time[idx[i]]),
+                "start_us": btjd_to_us(Decimal(str(time[idx[i]]))
+                                        - pixr * cadd),
                 "peak_us": btjd_to_us(time[idx[peak]]),
-                "end_us": btjd_to_us(time[idx[j]]) + cadence_us,
+                "end_us": btjd_to_us(Decimal(str(time[idx[j]]))
+                                      + (1 - pixr) * cadd),
                 "amplitude": float(resid[peak] / med) if med else float("nan"),
                 "npts": int(j - i + 1),
             })
@@ -265,10 +309,11 @@ def process_cache(cache_dir, out_dir, scope_path=None):
         fast = lc["cadence_sec"] < 60.0
         stream = STREAM_20S if fast else STREAM_120S
         good = good_mask(lc["time"], lc["flux"], lc["quality"])
-        cad_days = nominal_cadence_days(lc["time"][good])
-        cov = build_coverage(lc["time"], good, cad_days)
+        cov = build_coverage(lc["time"], good, lc["timedel_days"],
+                             lc["timepixr"])
         events = detect_flares(lc["time"], lc["flux"], good,
-                               lc["cadence_sec"])
+                               lc["cadence_sec"], lc["timepixr"],
+                               lc["timedel_days"])
         events_by_stream.setdefault(stream, []).extend(events)
         coverage_by_stream.setdefault(stream, []).extend(cov)
         detail[name] = {

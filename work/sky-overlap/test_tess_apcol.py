@@ -101,6 +101,16 @@ class CoverageTests(unittest.TestCase):
         cov2 = ta.build_coverage(t2, good, dt)
         self.assertEqual(len(cov2), 2)
 
+    def test_coverage_uses_bin_edges(self):
+        # TIME stamps the bin center (TIMEPIXR 0.5): block bounds are the
+        # outer half-cadence edges, excluding the old start-of-bin rule.
+        dt = 120 / 86400
+        t = 1473.0 + np.arange(10) * dt
+        (lo, hi), = ta.build_coverage(t, np.ones(10, bool), dt)
+        self.assertLess(abs(lo - ta.btjd_to_us(1473.0 - dt / 2)), 5)
+        self.assertLess(abs(hi - ta.btjd_to_us(1473.0 + 9 * dt + dt / 2)), 5)
+        self.assertLess(lo, ta.btjd_to_us(1473.0) - 30_000_000)
+
 
 class DetectionTests(unittest.TestCase):
     def test_finds_injected_flare(self):
@@ -121,6 +131,20 @@ class DetectionTests(unittest.TestCase):
         t, flux, qual = synth_arrays()
         flux[800] += 100.0  # one huge cadence only
         good = ta.good_mask(t, flux, qual)
+        events = ta.detect_flares(t, flux, good, cadence_sec=120.0)
+        self.assertEqual(events, [])
+
+    def test_flare_run_does_not_bridge_time_gap(self):
+        # Adjacent good rows an hour apart must not join one event.
+        dt = 120 / 86400
+        t = 1473.0 + np.arange(200) * dt
+        t[100:] += 3600 / 86400  # 1 h hole with no filler rows
+        rng = np.random.default_rng(3)
+        flux = 1000.0 + rng.normal(0, 1.0, 200)
+        flux[99] += 40.0
+        flux[100] += 40.0
+        good = np.ones(200, bool)
+        self.assertEqual(len(ta.build_coverage(t, good, dt)), 2)
         events = ta.detect_flares(t, flux, good, cadence_sec=120.0)
         self.assertEqual(events, [])
 
@@ -197,11 +221,34 @@ class FitsIOTests(unittest.TestCase):
                 fits.Column(name="QUALITY", format="J", array=qual),
             ])
             hdu.header["TICID"] = 160329609
+            hdu.header["TIMEPIXR"] = 0.5
+            hdu.header["TIMEDEL"] = 120 / 86400
             fits.HDUList([fits.PrimaryHDU(), hdu]).writeto(path)
             lc = ta.read_lightcurve(path)
         np.testing.assert_allclose(lc["time"], t)
         np.testing.assert_allclose(lc["flux"], flux, equal_nan=True)
         self.assertEqual(lc["ticid"], 160329609)
+        self.assertEqual(lc["timepixr"], 0.5)
+
+    def test_timepixr_convention_asserted(self):
+        from astropy.io import fits
+
+        t, flux, qual = synth_arrays(n=500)
+        with tempfile.TemporaryDirectory() as tmp:
+            for pixr in (None, 0.0, 1.0):
+                path = Path(tmp) / f"bad_{pixr}.fits"
+                hdu = fits.BinTableHDU.from_columns([
+                    fits.Column(name="TIME", format="D", array=t),
+                    fits.Column(name="SAP_FLUX", format="D", array=flux),
+                    fits.Column(name="QUALITY", format="J", array=qual),
+                ])
+                hdu.header["TICID"] = 160329609
+                if pixr is not None:
+                    hdu.header["TIMEPIXR"] = pixr
+                hdu.header["TIMEDEL"] = 120 / 86400
+                fits.HDUList([fits.PrimaryHDU(), hdu]).writeto(path)
+                with self.assertRaises(ValueError, msg=pixr):
+                    ta.read_lightcurve(path)
 
 
 @unittest.skipUnless(HAS_ASTROPY, "astropy not installed")
@@ -230,6 +277,41 @@ class RealFileTests(unittest.TestCase):
             self.assertTrue(len(cov) >= 1, name)
             hours_total += sum((hi - lo) / 3.6e9 for lo, hi in cov)
         self.assertGreater(hours_total, 100.0)
+
+    def test_injected_flares_recovered_in_real_gaps(self):
+        # Committed injection check on real s0006 data with real gaps:
+        # strong injections recovered, weak ones not. Fixed sites.
+        path = (CACHE / "tess2018349182500-s0006-0000000160329609-0126"
+                "-s_lc.fits")
+        if not path.exists():
+            self.skipTest("cache not downloaded")
+        lc = ta.read_lightcurve(path)
+        good = ta.good_mask(lc["time"], lc["flux"], lc["quality"])
+        idx = np.flatnonzero(good)
+        med = float(np.median(lc["flux"][idx]))
+        kw = dict(cadence_sec=lc["cadence_sec"], timepixr=lc["timepixr"],
+                  cadence_days=lc["timedel_days"])
+        base = ta.detect_flares(lc["time"], lc["flux"], good, **kw)
+        base_starts = np.array([ta.us_to_btjd(e["start_us"]) for e in base])
+
+        def check_site(k, width, amp, expect):
+            self.assertTrue(all(idx[k + j + 1] == idx[k + j] + 1
+                                for j in range(width - 1)), k)
+            center = lc["time"][idx[k + width // 2]]
+            if len(base_starts):
+                self.assertGreater(np.abs(base_starts - center).min(),
+                                   0.02, k)
+            flux = lc["flux"].copy()
+            flux[idx[k:k + width]] += amp * med
+            found = ta.detect_flares(lc["time"], flux, good, **kw)
+            hit = any(e["start_us"] <= ta.btjd_to_us(center) < e["end_us"]
+                      for e in found)
+            self.assertEqual(hit, expect, (k, width, amp))
+
+        for k in (1000, 5000, 9000):
+            check_site(k, 4, 0.10, True)
+        for k in (2000, 6000, 10000):
+            check_site(k, 2, 0.001, False)
 
 
 if __name__ == "__main__":
