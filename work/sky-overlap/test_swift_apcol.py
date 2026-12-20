@@ -61,9 +61,10 @@ class ProtocolTests(unittest.TestCase):
         self.assertTrue(sa.CLOCK_EPOCH_DOC)
 
     def test_obs_table_complete(self):
-        self.assertEqual(len(sa.OBS), 23)
+        # 23 from the scope manifest plus segments 09/15, found via GTI gaps.
+        self.assertEqual(len(sa.OBS), 25)
         ids = [o["obsid"] for o in sa.OBS]
-        self.assertEqual(len(set(ids)), 23)
+        self.assertEqual(len(set(ids)), 25)
         for o in sa.OBS:
             self.assertTrue(o["url"].startswith("https://heasarc.gsfc.nasa.gov/"))
             self.assertIn("um2", o["filename"])
@@ -277,6 +278,98 @@ class RealFileTests(unittest.TestCase):
             ev = sa.read_event_file(path)
             total += sum(b - a for a, b in ev["gti"])
         self.assertGreater(total, 0.0)
+
+
+class ComparisonTests(unittest.TestCase):
+    def test_match_report_finds_matches_misses_extras(self):
+        ref = [{"nuv_id": 1, "tstart_bjd": 2459190.0},
+               {"nuv_id": 2, "tstart_bjd": 2459191.0}]
+        derived = [{"event_id": "a", "onset_bjd": 2459190.0 + 100 / 86400},
+                   {"event_id": "b", "onset_bjd": 2459192.0}]
+        rep = sa.match_report(derived, ref, tol_s=300.0)
+        self.assertEqual(rep["matches"], [("a", 1)])
+        self.assertEqual(rep["misses"], [2])
+        self.assertEqual(rep["extras"], ["b"])
+
+    def test_match_report_prefers_nearest(self):
+        ref = [{"nuv_id": 1, "tstart_bjd": 2459190.0}]
+        derived = [{"event_id": "a", "onset_bjd": 2459190.0 + 200 / 86400},
+                   {"event_id": "b", "onset_bjd": 2459190.0 + 50 / 86400}]
+        rep = sa.match_report(derived, ref, tol_s=300.0)
+        self.assertEqual(rep["matches"], [("b", 1)])
+        self.assertEqual(rep["extras"], ["a"])
+
+    @unittest.skipUnless(HAS_ASTROPY, "astropy not installed")
+    def test_bjd_correction_bounded(self):
+        bjd = sa.met_to_bjd_tdb(np.array([628951796.22956]))
+        jd_geo = sa.met_to_mjd(628951796.22956) + 2400000.5
+        self.assertLess(abs(float(bjd[0]) - jd_geo) * 86400, 600.0)
+        bjd2 = sa.met_to_bjd_tdb(np.array([628951796.22956 + 86400.0]))
+        self.assertAlmostEqual(float(bjd2[0] - bjd[0]), 1.0, places=4)
+
+    def test_load_reference(self):
+        ref = sa.load_reference(HERE / "reference" / "paudel_apcol_nuv.csv")
+        self.assertEqual(len(ref), 16)
+        self.assertEqual(ref[0]["nuv_id"], 1)
+        self.assertAlmostEqual(ref[0]["tstart_bjd"], 2457000 + 1473.0841)
+
+
+@unittest.skipUnless(HAS_ASTROPY, "astropy not installed")
+class PipelineTests(unittest.TestCase):
+    def make_event_fits(self, path, t, x, y, gti):
+        from astropy.io import fits
+        q = np.zeros(len(t), dtype=np.int16)
+        cols = [fits.Column(name="TIME", format="1D", array=t),
+                fits.Column(name="X", format="1I", array=x.astype(np.int16)),
+                fits.Column(name="Y", format="1I", array=y.astype(np.int16)),
+                fits.Column(name="QUALITY", format="1I", array=q)]
+        ev = fits.BinTableHDU.from_columns(cols, name="EVENTS")
+        ev.header["FILTER"] = "UVM2"
+        ev.header["TIMESYS"] = "TT"
+        ev.header["OBS_ID"] = "00000000000"
+        ev.header["DEADC"] = 1.0
+        ev.header["TSTART"] = gti[0][0]
+        ev.header["TSTOP"] = gti[-1][1]
+        ev.header["DATE-OBS"] = "2020-12-06T12:49:51"
+        ev.header["TCRPX6"] = 2000.5
+        ev.header["TCRVL6"] = sa.APCOL_RA
+        ev.header["TCDLT6"] = -0.0001394444
+        ev.header["TCRPX7"] = 2000.5
+        ev.header["TCRVL7"] = sa.APCOL_DEC
+        ev.header["TCDLT7"] = 0.0001394444
+        a = np.array([g[0] for g in gti])
+        b = np.array([g[1] for g in gti])
+        gti_hdu = fits.BinTableHDU.from_columns(
+            [fits.Column(name="START", format="1D", array=a),
+             fits.Column(name="STOP", format="1D", array=b)], name="STDGTI")
+        fits.HDUList([fits.PrimaryHDU(), ev, gti_hdu]).writeto(path)
+
+    def test_process_synthetic_fits_finds_flare(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "synth.evt"
+            t, x, y = synth_events(21, 1500.0, 0.05,
+                                   flare=(700.0, 15.0, 400.0),
+                                   cx=2005.0, cy=1998.0)
+            self.make_event_fits(path, t, x, y, [(0.0, 1500.0)])
+            res = sa.process_file(path)
+            self.assertEqual(res["obsid"], "00000000000")
+            self.assertEqual(len(res["events"]), 1)
+            ev = res["events"][0]
+            self.assertLessEqual(abs(ev["onset_met"] - 700.0), 60.0)
+            self.assertIn("onset_bjd", ev)
+
+    def test_run_pipeline_writes_fragments(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            t, x, y = synth_events(21, 1500.0, 0.05,
+                                   flare=(700.0, 15.0, 400.0),
+                                   cx=2005.0, cy=1998.0)
+            self.make_event_fits(tmp / "a.evt", t, x, y, [(0.0, 1500.0)])
+            summary = sa.run_pipeline(tmp, tmp / "events.csv",
+                                      tmp / "coverage.csv")
+            self.assertEqual(summary["n_files"], 1)
+            self.assertEqual(len(summary["derived"]), 1)
+            build(tmp / "events.csv", tmp / "coverage.csv", tmp / "index")
 
 
 if __name__ == "__main__":
