@@ -1,0 +1,188 @@
+{
+  "_provenance": "Pinned 2026-12-20 from the verified AP Col cache: the 3 TESS + 25 Swift files the reviewer hash-checked and every byte-identical re-run on this branch consumed. Regenerate with: tess_apcol.py download scope/apcol-scope.json <tess-cache> + swift_apcol.download_all(<swift-cache>). reproduce.sh fails closed on any mismatch.",
+  "target": "AP Col",
+  "tic": 160329609,
+  "tess": [
+    {
+      "key": "s0006_120s",
+      "filename": "tess2018349182500-s0006-0000000160329609-0126-s_lc.fits",
+      "url": "https://mast.stsci.edu/api/v0.1/Download/file?uri=mast:TESS/product/tess2018349182500-s0006-0000000160329609-0126-s_lc.fits",
+      "bytes": 1598400,
+      "sha256": "50a5fd224c8969e77e8d4691a867b0455a64bff6d3d033acf629f81a75d843ab"
+    },
+    {
+      "key": "s0032_120s",
+      "filename": "tess2020324010417-s0032-0000000160329609-0200-s_lc.fits",
+      "url": "https://mast.stsci.edu/api/v0.1/Download/file?uri=mast:TESS/product/tess2020324010417-s0032-0000000160329609-0200-s_lc.fits",
+      "bytes": 1903680,
+      "sha256": "3a469fb2ae2d0df2662ca6d1063b91f8c333ff3007237b7f8ef38a280336c2a3"
+    },
+    {
+      "key": "s0032_fast",
+      "filename": "tess2020324010417-s0032-0000000160329609-0200-a_fast-lc.fits",
+      "url": "https://mast.stsci.edu/api/v0.1/Download/file?uri=mast:TESS/product/tess2020324010417-s0032-0000000160329609-0200-a_fast-lc.fits",
+      "bytes": 11269440,
+      "sha256": "4d4d959444575dada6044af1e679e02c4c254ba281070c5f29eb389384dac996"
+    }
+  ],
+  "swift": [
+    {
+      "obsid": "00094128002",
+      "url": "https://heasarc.gsfc.nasa.gov/FTP/swift/data/obs/2018_12/00094128002/uvot/event/sw00094128002um2w1po_uf.evt.gz",
+      "bytes": 37404719,
+      "sha256": "3aa5bd6f7ccd18dea9d1be9c9d52149fd9cd44b796d2c8ca8704f70164751066"
+    },
+    {
+      "obsid": "00094128003",
+      "url": "https://heasarc.gsfc.nasa.gov/FTP/swift/data/obs/2018_12/00094128003/uvot/event/sw00094128003um2w1po_uf.evt.gz",
+      "bytes": 31746823,
+      "sha256": "81577de9783b1aaf6218009732b6640fb15fc7fcb1da22f7c9d36b4321ec0d8e"
+    },
+    {
+      "obsid": "00094128004",
+      "url": "https://heasarc.gsfc.nasa.gov/FTP/swift/data/obs/2018_12/00094128004/uvot/event/sw00094128004um2w1po_uf.evt.gz",
+      "bytes": 26967018,
+      "sha256": "a5f6353f840022708939d65c577c3c6805f6dd7b425bc325b8ade1b1350e1ea8"
+    },
+    {
+      "obsid": "00094128005",
+      "url": "https://heasarc.gsfc.nasa.gov/FTP/swift/data/obs/2018_12/00094128005/uvot/event/sw00094128005um2w1po_uf.evt.gz",
+      "bytes": 39406475,
+      "sha256": "5af6f9a8303bca54990ee1b2f6849883a23fe53ba0042239e41cb9681334dae9"
+    },
+    {
+      "obsid": "00094128006",
+      "url": "https://heasarc.gsfc.nasa.gov/FTP/swift/data/obs/2019_01/00094128006/uvot/event/sw00094128006um2w1po_uf.evt.gz",
+      "bytes": 39295167,
+      "sha256": "233dd24b37984cf52a2cf7b9cf08f9e5ffe845de835473b31b6b9ff0b39e7baf"
+    },
+    {
+      "obsid": "00094128007",
+      "url": "https://heasarc.gsfc.nasa.gov/FTP/swift/data/obs/2019_01/00094128007/uvot/event/sw00094128007um2w1po_uf.evt.gz",
+      "bytes": 36772704,
+      "sha256": "c58418ddcd742083595ca80bc11bb01e51453f4e104d9c097a3778ff0d563ea5"
+    },
+    {
+      "obsid": "00094128008",
+      "url": "https://heasarc.gsfc.nasa.gov/FTP/swift/data/obs/2019_01/00094128008/uvot/event/sw00094128008um2w1po_uf.evt.gz",
+      "bytes": 38095905,
+      "sha256": "821293738ec97176ff6e3d5fe1b72794ddcefea3e898d56307e822462a666f39"
+    },
+    {
+      "obsid": "00094128009",
+      "url": "https://heasarc.gsfc.nasa.gov/FTP/swift/data/obs/2019_01/00094128009/uvot/event/sw00094128009um2w1po_uf.evt.gz",
+      "bytes": 26977727,
+      "sha256": "aee77ae322d09d7e86fd0c250c6a626d7f607b21811b769f736940a68d1fbd93"
+    },
+    {
+      "obsid": "00094128010",
+      "url": "https://heasarc.gsfc.nasa.gov/FTP/swift/data/obs/2019_01/00094128010/uvot/event/sw00094128010um2w1po_uf.evt.gz",
+      "bytes": 18585894,
+      "sha256": "2beff791f43b281fd6f15bb04fa87157ee1d4dcc3d102d1499db8f384cb4c744"
+    },
+    {
+      "obsid": "00095733001",
+      "url": "https://heasarc.gsfc.nasa.gov/FTP/swift/data/obs/2020_12/00095733001/uvot/event/sw00095733001um2w1po_uf.evt.gz",
+      "bytes": 17621650,
+      "sha256": "b0e85c2920ff14b913756907bf39923355790ad04f922fbe10f106d7ef6c298b"
+    },
+    {
+      "obsid": "00095733002",
+      "url": "https://heasarc.gsfc.nasa.gov/FTP/swift/data/obs/2020_12/00095733002/uvot/event/sw00095733002um2w1po_uf.evt.gz",
+      "bytes": 13272794,
+      "sha256": "d1dbea384c2494fd7e7117337651ac8a37d2fe11a74250cf2cbe97dfad7671c1"
+    },
+    {
+      "obsid": "00095733003",
+      "url": "https://heasarc.gsfc.nasa.gov/FTP/swift/data/obs/2020_12/00095733003/uvot/event/sw00095733003um2w1po_uf.evt.gz",
+      "bytes": 11297101,
+      "sha256": "df69d58bc00307a7354d0c42100671c98bc6f8d54f64264a1e1f2875dca458bd"
+    },
+    {
+      "obsid": "00095733004",
+      "url": "https://heasarc.gsfc.nasa.gov/FTP/swift/data/obs/2020_12/00095733004/uvot/event/sw00095733004um2w1po_uf.evt.gz",
+      "bytes": 13335425,
+      "sha256": "da407f8310a0a1678427555d43e33fe8a96e9271163bcdf9c646c6de2e0ab5bb"
+    },
+    {
+      "obsid": "00095733005",
+      "url": "https://heasarc.gsfc.nasa.gov/FTP/swift/data/obs/2020_12/00095733005/uvot/event/sw00095733005um2w1po_uf.evt.gz",
+      "bytes": 10831118,
+      "sha256": "4b0c1314c7f6c7befc2f55e39f042e627418fdec57b7cd7b221cff0f20f51149"
+    },
+    {
+      "obsid": "00095733006",
+      "url": "https://heasarc.gsfc.nasa.gov/FTP/swift/data/obs/2020_12/00095733006/uvot/event/sw00095733006um2w1po_uf.evt.gz",
+      "bytes": 13637663,
+      "sha256": "78af71a96cdd17d2be742c4a4d63e922d8d5364d976c7059d558e35cae9dcbc2"
+    },
+    {
+      "obsid": "00095733007",
+      "url": "https://heasarc.gsfc.nasa.gov/FTP/swift/data/obs/2020_12/00095733007/uvot/event/sw00095733007um2w1po_uf.evt.gz",
+      "bytes": 12985766,
+      "sha256": "9b8f944d9883ba2f8586cf0314e7d95320fd93bc753759c68360e389762a8ea6"
+    },
+    {
+      "obsid": "00095733008",
+      "url": "https://heasarc.gsfc.nasa.gov/FTP/swift/data/obs/2020_12/00095733008/uvot/event/sw00095733008um2w1po_uf.evt.gz",
+      "bytes": 12601494,
+      "sha256": "5698fcc71a433295caa92ac8dd011f17b2c592dc9f741ea1b58aea72f425b8ef"
+    },
+    {
+      "obsid": "00095733009",
+      "url": "https://heasarc.gsfc.nasa.gov/FTP/swift/data/obs/2020_12/00095733009/uvot/event/sw00095733009um2w1po_uf.evt.gz",
+      "bytes": 10451421,
+      "sha256": "e673e70237232b7180e838b388c9423bac4228d37d9cc16ce668675ab2c85178"
+    },
+    {
+      "obsid": "00095733010",
+      "url": "https://heasarc.gsfc.nasa.gov/FTP/swift/data/obs/2020_12/00095733010/uvot/event/sw00095733010um2w1po_uf.evt.gz",
+      "bytes": 25734566,
+      "sha256": "de4511d43745f8282e5b13cab4bf9796928937aba4be9381ae6f693156ee0b21"
+    },
+    {
+      "obsid": "00095733011",
+      "url": "https://heasarc.gsfc.nasa.gov/FTP/swift/data/obs/2020_12/00095733011/uvot/event/sw00095733011um2w1po_uf.evt.gz",
+      "bytes": 10026564,
+      "sha256": "6f98115847b42226c1fec72adc9ae1e6aa774379020b832ef821fa186a93ab78"
+    },
+    {
+      "obsid": "00095733012",
+      "url": "https://heasarc.gsfc.nasa.gov/FTP/swift/data/obs/2020_12/00095733012/uvot/event/sw00095733012um2w1po_uf.evt.gz",
+      "bytes": 11721775,
+      "sha256": "12d9b037fb8c547dcd39878dd6ffed95af08553a9053aad78020d97672a88a43"
+    },
+    {
+      "obsid": "00095733013",
+      "url": "https://heasarc.gsfc.nasa.gov/FTP/swift/data/obs/2020_12/00095733013/uvot/event/sw00095733013um2w1po_uf.evt.gz",
+      "bytes": 12026325,
+      "sha256": "59b0fb70df566ac9b142639611ec0913b201ac4fdb3b95eeaf5414d7e4116fdf"
+    },
+    {
+      "obsid": "00095733014",
+      "url": "https://heasarc.gsfc.nasa.gov/FTP/swift/data/obs/2020_12/00095733014/uvot/event/sw00095733014um2w1po_uf.evt.gz",
+      "bytes": 12337443,
+      "sha256": "f2789a18e11358ad3bee7abe11063043da7459e6e139fa6ef47bb0fa188d605b"
+    },
+    {
+      "obsid": "00095733015",
+      "url": "https://heasarc.gsfc.nasa.gov/FTP/swift/data/obs/2020_12/00095733015/uvot/event/sw00095733015um2w1po_uf.evt.gz",
+      "bytes": 11317805,
+      "sha256": "90e30a825f6de43274e19adf056a436bec01aa17daa78baabe8cd466f693c445"
+    },
+    {
+      "obsid": "00095733016",
+      "url": "https://heasarc.gsfc.nasa.gov/FTP/swift/data/obs/2020_12/00095733016/uvot/event/sw00095733016um2w1po_uf.evt.gz",
+      "bytes": 12247567,
+      "sha256": "64317b4946f9a8efa19253f5d6baf79a22c3e8bb95f580f7f963c3c90a8d3374"
+    }
+  ],
+  "clock": [
+    {
+      "filename": "swclockcor20041120v175.fits",
+      "bytes": 54720,
+      "sha256": "db12516f809eceab507b6e2849be5f17e1557b46d1f4fd9a154e6390bb76a7dd",
+      "note": "CALDB swclockcor, test-only accuracy reference (pipeline uses per-file UTCFINIT); HEASARC CALDB filename recorded, no URL pinned"
+    }
+  ]
+}

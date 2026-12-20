@@ -1,6 +1,26 @@
-# Sky overlap prototype
+# Sky overlap
 
-This offline kit tests whether a short list of predicted time windows can be matched against several event catalogs. It is an engineering starting point. The inputs have to be normalized before indexing. No original telescope files are downloaded or processed by these scripts.
+Four layers, from synthetic to real. Do not mix their claims.
+
+1. **Synthetic example** (`sky_overlap.py`, `examples/`, `joint.py`,
+   `stellar_reply_demo.py`). The index core and its toy controls. No
+   telescope data; stdlib + NumPy only. Start here to learn the
+   schema and the match/joint semantics.
+2. **Published table lookup** (check 1 below, `reference/`). AP Col
+   flare times transcribed from published tables, matched through
+   the index. The optical list was preselected for known
+   coincidences: it validates mechanics, not rates.
+3. **Raw-data calibration** (`tess_apcol.py`, `swift_apcol.py`,
+   `joint_analysis.py`, `inject.py`, `nulls.py`, `control.py`).
+   Original TESS + Swift files are downloaded (anonymous),
+   reduced, indexed and cross-matched; sensitivity, nulls and
+   false positives are measured, not assumed. See
+   [Raw-data calibration](#raw-data-calibration) and
+   `./reproduce.sh`.
+4. **Planned tests** (not run). The frozen protocols and held-out
+   targets for future work: `controls.md` (blinded AD Leo target),
+   `scope/trappist-scope.json` (TRAPPIST-1 timing inputs). No
+   discovery experiment has been executed from this tree.
 
 - Read **Local-Astronomy-Plan.md** for the local data pipeline and a prompt for the local agent.
 - Use **Dot-Indirect-Technosignatures.md** to select a scientific hypothesis for Dot.
@@ -42,6 +62,29 @@ The index stores sorted starts, labels and merged coverage as memory-mapped NPY 
 - `match` returns the exact count and up to eight IDs per window. Set `--max-ids 0` for counts only. Matching events can be reused by overlapping windows. They are not independent.
 - `joint.py` expects **one row per required stream per query ID**, with all requested streams explicitly listed. The times can differ by any predicted delay. The program cannot infer a missing row. It requires the same clock for the group and distinguishes false from unknown. This is a coverage and coincidence test, without statistical inference.
 - A group without coverage rows gets status unknown. If you have exposure but no events, provide the coverage rows and keep the events CSV header. A known event outside the supplied valid intervals fails the build.
+
+## Raw-data calibration
+
+The AP Col pipelines reduce original telescope files: `tess_apcol.py`
+(SPOC light curves, BTJD native) and `swift_apcol.py` (UVOT event
+lists, MET native) emit index fragments; `joint_analysis.py`
+cross-matches them per trigger; `inject.py`, `nulls.py` and
+`control.py` measure sensitivity, chance coincidence and false
+positives. Inputs are pinned by URL + bytes + sha256 in
+`scope/apcol-inputs.json` (3 TESS + 25 Swift files, anonymous
+MAST/HEASARC fetch; cache lives outside Git). One command
+reproduces every pinned product byte for byte (~25 min):
+
+```bash
+./reproduce.sh
+```
+
+Reports: `swift_report.md` / `tess_report.md` (per-band reductions),
+`apcol_control_report.md` (frozen v1 joint baseline),
+`swift_triggered.md` (per-trigger v2 verdicts),
+`apcol_recalibration.md` (Eng-1–Eng-5 change log),
+`before_after.md` (baseline vs recalibration), `controls.md`
+(held-out controls), `plots/sensitivity.png` (measured recovery).
 
 ## Checks already run
 
