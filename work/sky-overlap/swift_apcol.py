@@ -170,6 +170,64 @@ def merge_gti(gti):
     return [(a, b) for a, b in merged]
 
 
+def reconstruct_screen_gti(time, quality, gti, gap_tol_s=None):
+    """Mission time screen from the QUALITY 256 flag.
+
+    The SDC pipeline adds 256 to photons outside its screen GTI, and
+    the flag is a pure function of time on these files, so the screen
+    is exactly the unflagged-photon time intervals: maximal runs of
+    QUALITY 0 photons, broken by any flagged photon or by a data gap
+    (no photons of either quality) wider than the gap tolerance,
+    intersected with the STDGTI union.
+
+    The default tolerance is 100x the median photon spacing with a
+    2 s floor (twice the ~1 s flag granularity): a wider no-photon gap
+    is impossible under Poisson fluctuation, so it marks a real
+    coverage hole rather than sparse data.
+
+    Bracketed run ends fall midway between the last good and the first
+    flagged photon; unbracketed ends (data gaps) extend one microsecond
+    past the last photon so the half-open edge keeps it. Re-applying
+    the screen therefore keeps every Q0 photon and drops every Q256
+    photon by construction.
+    """
+    time = np.asarray(time, dtype=np.float64)
+    quality = np.asarray(quality)
+    vals = set(np.unique(quality).tolist())
+    if not vals <= {0, 256}:
+        raise ValueError(f"unexpected QUALITY bits {vals}; screen "
+                         "reconstruction needs the {0, 256} convention")
+    if not len(time):
+        return []
+    order = np.argsort(time, kind="stable")
+    ts = time[order]
+    bad = quality[order] == 256
+    if gap_tol_s is None:
+        med_gap = float(np.median(np.diff(ts))) if len(ts) > 1 else 0.0
+        gap_tol_s = max(2.0, 100.0 * med_gap)
+    split = np.flatnonzero(bad[1:] | bad[:-1]
+                           | (np.diff(ts) > gap_tol_s)) + 1
+    bounds = np.concatenate(([0], split, [len(ts)]))
+    runs = []
+    for a, b in zip(bounds[:-1], bounds[1:]):
+        if bad[a]:
+            continue
+        start = float(ts[a])
+        if b < len(ts) and bad[b]:
+            end = float((ts[b - 1] + ts[b]) / 2.0)
+        else:
+            end = float(ts[b - 1]) + 1e-6
+        if end > start:
+            runs.append((start, end))
+    screen = []
+    for a, b in runs:
+        for c, d in merge_gti(gti):
+            lo, hi = max(a, c), min(b, d)
+            if hi > lo:
+                screen.append((lo, hi))
+    return merge_gti(screen)
+
+
 def gti_to_coverage_rows(gti, target, stream, clock):
     return [(target, stream, clock, met_to_us(a), met_to_us(b))
             for a, b in merge_gti(gti)]
@@ -387,15 +445,17 @@ def photon_inside_gti(t, gti):
     return inside
 
 
-def select_photons(time, x, y, quality, gti):
+def select_photons(time, x, y, quality, gti, accept=None):
     """Keep photons with accepted quality bits inside the GTI union.
 
     Both conditions are required: the declared quality set bounds detector
     artifacts and the GTI union bounds usable time. Coverage fragments
-    describe exactly the kept population.
+    describe exactly the kept population. Pass accept=(0,) for the
+    mission-screened subset.
     """
     time = np.asarray(time, dtype=np.float64)
-    ok = (np.isin(np.asarray(quality), PROTOCOL["quality_accept"])
+    ok = (np.isin(np.asarray(quality),
+                  PROTOCOL["quality_accept"] if accept is None else accept)
           & photon_inside_gti(time, gti))
     return (time[ok], np.asarray(x, dtype=np.float64)[ok],
             np.asarray(y, dtype=np.float64)[ok])
@@ -457,19 +517,45 @@ def match_report(derived, ref, tol_s=None):
     return {"matches": matches, "misses": misses, "extras": extras}
 
 
-def process_file(path, ra_deg=APCOL_RA, dec_deg=APCOL_DEC):
+def process_file(path, ra_deg=APCOL_RA, dec_deg=APCOL_DEC,
+                 screen="inclusive"):
     """Full per-file reduction: centroid, light curve, events (needs astropy).
 
     Only accepted-quality photons inside the GTI union enter centroiding
     and binning. BJD values apply the per-file UTCFINIT clock correction.
+    screen="mission" instead keeps QUALITY 0 photons inside the
+    reconstructed mission screen (see reconstruct_screen_gti) and uses
+    the screen for exposure and coverage.
     """
+    if screen not in ("inclusive", "mission"):
+        raise ValueError(f"unknown screen {screen!r}")
     ev = read_event_file(path)
+    if screen == "mission":
+        gti = reconstruct_screen_gti(ev["time"], ev["quality"], ev["gti"])
+        accept = (0,)
+    else:
+        gti = ev["gti"]
+        accept = None
     t, x, y = select_photons(ev["time"], ev["x"], ev["y"], ev["quality"],
-                             ev["gti"])
+                             gti, accept=accept)
     mjd = met_to_mjd_utc(ev["tstart"], ev["utcfinit"])
     nx, ny = project_radec(ra_deg, dec_deg, ev["wcs"], mjd)
+    used = merge_gti(gti)
+    info = {"mode": screen, "intervals": len(used),
+            "exposure_s": sum(b - a for a, b in used)}
+    if not len(t):
+        vals, counts = np.unique(ev["quality"], return_counts=True)
+        return {"obsid": ev["obsid"], "gti": used,
+                "gti_source": ev["gti_source"],
+                "centroid": (float("nan"), float("nan")),
+                "nominal": (nx, ny), "quiescent": float("nan"),
+                "events": [],
+                "quality_counts": dict(zip(vals.tolist(), counts.tolist())),
+                "n_photons": len(ev["time"]), "n_kept": 0,
+                "clockapp": ev["clockapp"], "utcfinit": ev["utcfinit"],
+                "exposure_s": info["exposure_s"], "screen": info}
     cx, cy = centroid_source(x, y, nx, ny)
-    lc = bin_lightcurve(t, x, y, cx, cy, ev["gti"], deadc=ev["deadc"])
+    lc = bin_lightcurve(t, x, y, cx, cy, gti, deadc=ev["deadc"])
     events = detect_events(lc)
     if events:
         bjd = met_to_bjd_tdb([e["onset_met"] for e in events],
@@ -482,29 +568,31 @@ def process_file(path, ra_deg=APCOL_RA, dec_deg=APCOL_DEC):
             e["end_bjd"] = float(met_to_bjd_tdb(e["end_met"], ev["utcfinit"],
                                                ra_deg, dec_deg))
     vals, counts = np.unique(ev["quality"], return_counts=True)
-    return {"obsid": ev["obsid"], "gti": merge_gti(ev["gti"]),
+    return {"obsid": ev["obsid"], "gti": used,
             "gti_source": ev["gti_source"],
             "centroid": (cx, cy), "nominal": (nx, ny),
             "quiescent": lc["quiescent"], "events": events,
             "quality_counts": dict(zip(vals.tolist(), counts.tolist())),
             "n_photons": len(ev["time"]), "n_kept": len(t),
             "clockapp": ev["clockapp"], "utcfinit": ev["utcfinit"],
-            "exposure_s": sum(b - a for a, b in merge_gti(ev["gti"]))}
+            "exposure_s": info["exposure_s"], "screen": info}
 
 
-def run_pipeline(cache_dir, events_csv, coverage_csv):
+def run_pipeline(cache_dir, events_csv, coverage_csv,
+                 screen="inclusive"):
     """Reduce every cached event file; write builder-ready fragments.
 
     Also writes a small BJD sidecar next to events_csv carrying the
     corrected onset/peak/end times and per-file UTCFINIT used for the
-    published comparison and joint windows.
+    published comparison and joint windows. screen="mission" runs the
+    mission-screened reduction (see process_file).
     """
     files = sorted(Path(cache_dir).glob("*.evt*"))
     if not files:
         raise ValueError(f"no event files in {cache_dir}")
     rows, gti_all, derived, per_obs = [], [], [], []
     for path in files:
-        res = process_file(path)
+        res = process_file(path, screen=screen)
         per_obs.append(res)
         gti_all.extend(res["gti"])
         for n, e in enumerate(res["events"], 1):
