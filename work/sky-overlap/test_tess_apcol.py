@@ -1,0 +1,236 @@
+"""Tests for the TESS/AP Col adapter. Run with python3 -B -m unittest -v.
+
+Pure-NumPy tests run anywhere; FITS/real-file tests skip cleanly when
+astropy is missing or work/cache/tess/ has not been downloaded yet.
+"""
+import csv
+import tempfile
+import unittest
+from pathlib import Path
+
+import numpy as np
+
+import tess_apcol as ta
+
+HERE = Path(__file__).parent
+CACHE = HERE.parent / "cache" / "tess"
+
+try:
+    from astropy.io import fits  # noqa: F401
+
+    HAS_ASTROPY = True
+except ImportError:
+    HAS_ASTROPY = False
+
+
+def synth_arrays(n=2000, cadence_days=120 / 86400, seed=7, gap_at=None,
+                 bad=10, spike_at=None):
+    rng = np.random.default_rng(seed)
+    t = 1473.0 + np.arange(n) * cadence_days
+    # A mid-series downlink gap of ~50 cadences.
+    gap_at = n // 2 if gap_at is None else gap_at
+    t[gap_at:] += 50 * cadence_days
+    flux = 1000.0 + rng.normal(0, 1.0, n)
+    qual = np.zeros(n, dtype=np.int64)
+    qual[n // 10:n // 10 + bad] = 8  # flagged block excluded from coverage
+    flux[n // 4] = np.nan  # NaN flux excluded too
+    if spike_at is not None:
+        flux[spike_at:spike_at + 4] += 40.0  # injected flare, 4 cadences
+    return t, flux, qual
+
+
+class ClockTests(unittest.TestCase):
+    def test_clock_label_is_explicit(self):
+        self.assertIn("scale", ta.CLOCK_INFO)
+        self.assertIn("origin", ta.CLOCK_INFO)
+        self.assertIn("corrections", ta.CLOCK_INFO)
+        self.assertEqual(ta.CLOCK_INFO["scale"], "TDB")
+        self.assertEqual(ta.CLOCK_INFO["origin"], "BTJD = BJD - 2457000")
+        self.assertTrue(ta.CLOCK_INFO["corrections"])
+
+    def test_native_btjd_roundtrip(self):
+        for day in (1473.08486, 1482.05429, 1484.96121, 2190.03796):
+            us = ta.btjd_to_us(day)
+            self.assertIsInstance(us, int)
+            self.assertEqual(ta.btjd_to_us(ta.us_to_btjd(us)), us)
+
+    def test_detection_protocol_is_declared(self):
+        self.assertEqual(ta.FLUX_COLUMN, "SAP_FLUX")
+        self.assertEqual(ta.SIGMA_THRESHOLD, 5.0)
+        self.assertGreaterEqual(ta.MIN_POINTS_120S, 2)
+        self.assertGreaterEqual(ta.MIN_POINTS_20S, 2)
+        self.assertTrue(ta.DETREND_DESCRIPTION)
+
+
+class CoverageTests(unittest.TestCase):
+    def test_gaps_quality_and_nan_split_intervals(self):
+        t, flux, qual = synth_arrays()
+        good = ta.good_mask(t, flux, qual)
+        self.assertFalse(good[200:210].any())
+        self.assertFalse(good[500])
+        cov = ta.build_coverage(t, good, ta.nominal_cadence_days(t))
+        # flagged block + NaN + downlink gap -> 4 intervals
+        self.assertEqual(len(cov), 4)
+        for lo, hi in cov:
+            self.assertLess(lo, hi)
+        lo_all = [c[0] for c in cov]
+        self.assertEqual(lo_all, sorted(lo_all))
+
+    def test_coverage_covers_good_cadences_only(self):
+        t, flux, qual = synth_arrays()
+        good = ta.good_mask(t, flux, qual)
+        cov = ta.build_coverage(t, good, ta.nominal_cadence_days(t))
+        # every good cadence start lies inside some interval
+        starts = [ta.btjd_to_us(v) for v in t[good]]
+        for s in starts[::50]:
+            self.assertTrue(any(lo <= s < hi for lo, hi in cov), s)
+        # flagged cadences are outside every interval
+        bad_start = ta.btjd_to_us(t[205])
+        self.assertFalse(any(lo <= bad_start < hi for lo, hi in cov))
+
+    def test_cadence_gap_splitting_threshold(self):
+        # Interruption shorter than 3 cadences does not split.
+        dt = 120 / 86400
+        t = 1473.0 + np.arange(100) * dt
+        t[50:] += 2 * dt  # 2-cadence hiccup: single missing cadence
+        good = np.ones(100, bool)
+        cov = ta.build_coverage(t, good, dt)
+        self.assertEqual(len(cov), 1)
+        t2 = 1473.0 + np.arange(100) * dt
+        t2[50:] += 10 * dt
+        cov2 = ta.build_coverage(t2, good, dt)
+        self.assertEqual(len(cov2), 2)
+
+
+class DetectionTests(unittest.TestCase):
+    def test_finds_injected_flare(self):
+        t, flux, qual = synth_arrays(spike_at=800)
+        good = ta.good_mask(t, flux, qual)
+        events = ta.detect_flares(t, flux, good, cadence_sec=120.0)
+        self.assertGreaterEqual(len(events), 1)
+        inj = ta.btjd_to_us(t[800])
+        self.assertTrue(any(e["start_us"] <= inj < e["end_us"] for e in events))
+
+    def test_quiet_lightcurve_has_no_events(self):
+        t, flux, qual = synth_arrays()
+        good = ta.good_mask(t, flux, qual)
+        events = ta.detect_flares(t, flux, good, cadence_sec=120.0)
+        self.assertEqual(events, [])
+
+    def test_single_spike_rejected_by_min_duration(self):
+        t, flux, qual = synth_arrays()
+        flux[800] += 100.0  # one huge cadence only
+        good = ta.good_mask(t, flux, qual)
+        events = ta.detect_flares(t, flux, good, cadence_sec=120.0)
+        self.assertEqual(events, [])
+
+
+class FragmentTests(unittest.TestCase):
+    def test_fragments_match_builder_schema(self):
+        from sky_overlap import build, match
+
+        t, flux, qual = synth_arrays(spike_at=800)
+        good = ta.good_mask(t, flux, qual)
+        cov = ta.build_coverage(t, good, ta.nominal_cadence_days(t))
+        events = ta.detect_flares(t, flux, good, cadence_sec=120.0)
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            ev_path, cov_path = ta.write_fragments(
+                {"TESS_SPOC_120s": events}, {"TESS_SPOC_120s": cov}, tmp)
+            for path, cols in ((ev_path, ["target", "stream", "clock",
+                                           "event_id", "start_us"]),
+                                (cov_path, ["target", "stream", "clock",
+                                            "lo_us", "hi_us"])):
+                with open(path, newline="") as f:
+                    self.assertEqual(next(csv.reader(f)), cols)
+            build(ev_path, cov_path, tmp / "index")
+            win = tmp / "windows.csv"
+            with open(win, "w", newline="") as f:
+                w = csv.writer(f, lineterminator="\n")
+                w.writerow(["target", "stream", "clock", "lo_us", "hi_us",
+                            "query_id"])
+                e = events[0]
+                w.writerow(["AP_Col", "TESS_SPOC_120s", ta.CLOCK,
+                            e["start_us"] - 1, e["start_us"] + 1, "q1"])
+            rows = list(match(tmp / "index", win))
+            self.assertEqual(rows[0]["count"], 1)
+            self.assertEqual(rows[0]["coverage"], "full")
+
+    def test_mismatched_clock_rejected(self):
+        from sky_overlap import build, match
+
+        t, flux, qual = synth_arrays(spike_at=800)
+        good = ta.good_mask(t, flux, qual)
+        cov = ta.build_coverage(t, good, ta.nominal_cadence_days(t))
+        events = ta.detect_flares(t, flux, good, cadence_sec=120.0)
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            ev_path, cov_path = ta.write_fragments(
+                {"TESS_SPOC_120s": events}, {"TESS_SPOC_120s": cov}, tmp)
+            build(ev_path, cov_path, tmp / "index")
+            win = tmp / "bad_clock.csv"
+            with open(win, "w", newline="") as f:
+                w = csv.writer(f, lineterminator="\n")
+                w.writerow(["target", "stream", "clock", "lo_us", "hi_us",
+                            "query_id"])
+                w.writerow(["AP_Col", "TESS_SPOC_120s",
+                            "Paudel2024_BJD-2457000_as_printed",
+                            cov[0][0], cov[0][1], "q1"])
+            with self.assertRaises(ValueError):
+                list(match(tmp / "index", win))
+
+    def test_native_clock_never_mixed_with_printed_clock(self):
+        self.assertNotEqual(ta.CLOCK, "Paudel2024_BJD-2457000_as_printed")
+
+
+@unittest.skipUnless(HAS_ASTROPY, "astropy not installed")
+class FitsIOTests(unittest.TestCase):
+    def test_write_then_read_roundtrip(self):
+        from astropy.io import fits
+
+        t, flux, qual = synth_arrays(n=500)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "synth_lc.fits"
+            hdu = fits.BinTableHDU.from_columns([
+                fits.Column(name="TIME", format="D", array=t),
+                fits.Column(name="SAP_FLUX", format="D", array=flux),
+                fits.Column(name="QUALITY", format="J", array=qual),
+            ])
+            hdu.header["TICID"] = 160329609
+            fits.HDUList([fits.PrimaryHDU(), hdu]).writeto(path)
+            lc = ta.read_lightcurve(path)
+        np.testing.assert_allclose(lc["time"], t)
+        np.testing.assert_allclose(lc["flux"], flux, equal_nan=True)
+        self.assertEqual(lc["ticid"], 160329609)
+
+
+@unittest.skipUnless(HAS_ASTROPY, "astropy not installed")
+class RealFileTests(unittest.TestCase):
+    FILES = ("tess2018349182500-s0006-0000000160329609-0126-s_lc.fits",
+             "tess2020324010417-s0032-0000000160329609-0200-a_fast-lc.fits",
+             "tess2020324010417-s0032-0000000160329609-0200-s_lc.fits")
+
+    def test_cached_files_parse_and_cover_sectors(self):
+        missing = [f for f in self.FILES if not (CACHE / f).exists()]
+        if missing:
+            self.skipTest(f"cache not downloaded: {missing}")
+        hours_total = 0.0
+        for name in self.FILES:
+            lc = ta.read_lightcurve(CACHE / name)
+            self.assertGreater(len(lc["time"]), 1000)
+            # Native BTJD days, sector 6 ~ 1470-1490, sector 32 ~ 2185-2212.
+            # Files carry NaN TIME filler rows; only finite times count.
+            fin = lc["time"][np.isfinite(lc["time"])]
+            self.assertGreater(len(fin), 1000)
+            self.assertTrue(np.all((fin > 1400) & (fin < 2300)))
+            good = ta.good_mask(lc["time"], lc["flux"], lc["quality"])
+            self.assertGreater(good.mean(), 0.5, name)
+            cov = ta.build_coverage(lc["time"], good,
+                                    ta.nominal_cadence_days(lc["time"]))
+            self.assertTrue(len(cov) >= 1, name)
+            hours_total += sum((hi - lo) / 3.6e9 for lo, hi in cov)
+        self.assertGreater(hours_total, 100.0)
+
+
+if __name__ == "__main__":
+    unittest.main()

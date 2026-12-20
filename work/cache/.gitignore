@@ -1,0 +1,3 @@
+# Raw archive downloads stay out of git; the report records their hashes.
+*
+!.gitignore
