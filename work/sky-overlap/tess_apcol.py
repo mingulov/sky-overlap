@@ -61,7 +61,10 @@ DETREND_WINDOW_20S = 541
 SIGMA_THRESHOLD = 5.0
 MIN_POINTS_120S = 2
 MIN_POINTS_20S = 3
-GAP_SPLIT_FACTOR = 3.0
+# Time steps wider than this many cadences split segments. Any missing
+# row (step >= 2) splits, while clock jitter never does: adjacent good
+# rows step at most 1.0000 cadences on all cached files.
+GAP_SPLIT_FACTOR = 1.5
 
 MAST_DOWNLOAD = ("https://mast.stsci.edu/api/v0.1/Download/file"
                  "?uri=mast:TESS/product/")
@@ -191,6 +194,10 @@ def read_lightcurve(path):
         time = np.asarray(data["TIME"], dtype=np.float64)
         flux = np.asarray(data[FLUX_COLUMN], dtype=np.float64)
         quality = np.asarray(data["QUALITY"], dtype=np.int64)
+        if "CADENCENO" not in hdu.columns.names:
+            raise ValueError(f"{path}: missing CADENCENO column; gap "
+                             "detection needs it")
+        cadence_no = np.asarray(data["CADENCENO"])
         ticid = header.get("TICID")
         timepixr = header.get("TIMEPIXR")
         timedel_days = header.get("TIMEDEL")
@@ -216,6 +223,7 @@ def read_lightcurve(path):
         raise ValueError(f"{path}: median cadence {cadence_sec:.3f}s "
                          f"disagrees with TIMEDEL {expect:.3f}s")
     return {"time": time, "flux": flux, "quality": quality,
+            "cadence_no": cadence_no,
             "cadence_sec": cadence_sec, "ticid": ticid,
             "timepixr": 0.5, "timedel_days": timedel_days,
             "timeref": timeref, "timesys": timesys,
@@ -235,26 +243,66 @@ def good_mask(time, flux, quality):
     return (np.isfinite(time) & np.isfinite(flux) & (quality == 0))
 
 
-def build_coverage(time, good, cadence_days, timepixr=0.5):
+def gap_segments(idx, time, cadence_days, cadence_no=None):
+    """Contiguous observed segments as (start, end) positions into idx.
+
+    The single gap-boundary definition shared by coverage, detrending
+    and detection. Splits where rows are non-adjacent, where the time
+    step exceeds GAP_SPLIT_FACTOR cadences, or where CADENCENO jumps.
+    """
+    idx = np.asarray(idx)
+    if not len(idx):
+        return []
+    brk = idx[1:] - idx[:-1] != 1
+    steps = np.asarray(time)[idx[1:]] - np.asarray(time)[idx[:-1]]
+    brk |= steps > GAP_SPLIT_FACTOR * cadence_days
+    if cadence_no is not None:
+        cad = np.asarray(cadence_no)[idx]
+        brk |= np.diff(cad) != 1
+    bounds = np.concatenate(([0], np.flatnonzero(brk) + 1, [len(idx)]))
+    return [(int(a), int(b)) for a, b in zip(bounds[:-1], bounds[1:])]
+
+
+def trend_segments(idx, time, cadence_days, cadence_no=None):
+    """Trend support segments: split only at true time discontinuities.
+
+    Unlike gap_segments (which also splits at unusable rows), the trend
+    bridges present-but-bad rows: isolated flagged rows carry no level
+    information, and splitting there would starve the ~window-point
+    median (the 20 s stream fragments into ~16-point segments, which
+    absorbs real flares into the trend). Splits where ADJACENT good
+    rows jump in time (>1.5 cadences: deleted rows) or in CADENCENO.
+    """
+    idx = np.asarray(idx)
+    if not len(idx):
+        return []
+    adj = idx[1:] - idx[:-1] == 1
+    steps = np.asarray(time)[idx[1:]] - np.asarray(time)[idx[:-1]]
+    brk = adj & (steps > GAP_SPLIT_FACTOR * cadence_days)
+    if cadence_no is not None:
+        cad = np.asarray(cadence_no)[idx]
+        brk |= adj & (np.diff(cad) != 1)
+    bounds = np.concatenate(([0], np.flatnonzero(brk) + 1, [len(idx)]))
+    return [(int(a), int(b)) for a, b in zip(bounds[:-1], bounds[1:])]
+
+
+def build_coverage(time, good, cadence_days, timepixr=0.5,
+                   cadence_no=None):
     """Half-open [lo, hi) coverage in int microseconds of native BTJD.
 
     TIME stamps the bin center (TIMEPIXR, asserted 0.5 on read). Each
     block covers [first center - pixr * cadence,
-    last center + (1 - pixr) * cadence). A block splits at every unusable
-    cadence (non-adjacent good rows) and at time gaps wider than
-    GAP_SPLIT_FACTOR cadences (missing rows).
+    last center + (1 - pixr) * cadence). Block boundaries come from
+    gap_segments (row gaps, time steps, cadence jumps), identical to
+    the detrending and detection boundaries.
     """
     idx = np.flatnonzero(good)
     if not len(idx):
         return []
     pixr = Decimal(str(timepixr))
     cadd = Decimal(str(cadence_days))
-    steps = np.diff(time[idx])
-    breaks = np.flatnonzero((np.diff(idx) > 1)
-                            | (steps > GAP_SPLIT_FACTOR * cadence_days))
-    bounds = np.concatenate(([0], breaks + 1, [len(idx)]))
     out = []
-    for a, b in zip(bounds[:-1], bounds[1:]):
+    for a, b in gap_segments(idx, time, cadence_days, cadence_no):
         lo = btjd_to_us(Decimal(str(time[idx[a]])) - pixr * cadd)
         hi = btjd_to_us(Decimal(str(time[idx[b - 1]]))
                         + (1 - pixr) * cadd)
@@ -271,13 +319,16 @@ def rolling_median(x, window):
 
 
 def detect_flares(time, flux, good, cadence_sec, timepixr=0.5,
-                  cadence_days=None):
+                  cadence_days=None, cadence_no=None):
     """Run the declared detection protocol. Returns event dicts with
     start_us/peak_us/end_us in int microseconds of native BTJD.
 
     TIME stamps the bin center: onset is the first above-threshold bin's
     left edge, end the last bin's right edge, peak the peak bin's center.
-    Runs never bridge time gaps (same step limit as coverage).
+    Runs are scoped to gap_segments (identical to coverage: no event
+    bridges a gap); the trend is scoped to trend_segments (split only
+    at true time discontinuities, bridging present-but-bad rows so
+    short segments cannot absorb flares).
     """
     if cadence_days is None:
         cadence_days = cadence_sec / 86400.0
@@ -287,8 +338,11 @@ def detect_flares(time, flux, good, cadence_sec, timepixr=0.5,
     idx = np.flatnonzero(good)
     if len(idx) < window:
         return []
+    segments = gap_segments(idx, time, cadence_days, cadence_no)
     fg = flux[idx]
-    trend = rolling_median(fg, min(window, len(fg) | 1))
+    trend = np.empty_like(fg)
+    for a, b in trend_segments(idx, time, cadence_days, cadence_no):
+        trend[a:b] = rolling_median(fg[a:b], min(window, (b - a) | 1))
     resid = fg - trend
     med = float(np.median(trend))
     sigma = 1.4826 * float(np.median(np.abs(resid - np.median(resid))))
@@ -298,31 +352,27 @@ def detect_flares(time, flux, good, cadence_sec, timepixr=0.5,
     pixr = Decimal(str(timepixr))
     cadd = Decimal(str(cadence_days))
     events = []
-    i = 0
-    while i < len(idx):
-        if not above[i]:
-            i += 1
-            continue
-        j = i
-        # Consecutive in the good subseries, adjacent in the file, and
-        # close in time (no bridging across missing-row gaps).
-        while (j + 1 < len(idx) and above[j + 1]
-               and idx[j + 1] == idx[j] + 1
-               and time[idx[j + 1]] - time[idx[j]]
-               <= GAP_SPLIT_FACTOR * cadence_days):
-            j += 1
-        if j - i + 1 >= min_pts:
-            peak = i + int(np.argmax(resid[i:j + 1]))
-            events.append({
-                "start_us": btjd_to_us(Decimal(str(time[idx[i]]))
-                                        - pixr * cadd),
-                "peak_us": btjd_to_us(time[idx[peak]]),
-                "end_us": btjd_to_us(Decimal(str(time[idx[j]]))
-                                      + (1 - pixr) * cadd),
-                "amplitude": float(resid[peak] / med) if med else float("nan"),
-                "npts": int(j - i + 1),
-            })
-        i = j + 1
+    for a, b in segments:
+        i = a
+        while i < b:
+            if not above[i]:
+                i += 1
+                continue
+            j = i
+            while j + 1 < b and above[j + 1]:
+                j += 1
+            if j - i + 1 >= min_pts:
+                peak = i + int(np.argmax(resid[i:j + 1]))
+                events.append({
+                    "start_us": btjd_to_us(Decimal(str(time[idx[i]]))
+                                            - pixr * cadd),
+                    "peak_us": btjd_to_us(time[idx[peak]]),
+                    "end_us": btjd_to_us(Decimal(str(time[idx[j]]))
+                                          + (1 - pixr) * cadd),
+                    "amplitude": float(resid[peak] / med) if med else float("nan"),
+                    "npts": int(j - i + 1),
+                })
+            i = j + 1
     return events
 
 
@@ -364,10 +414,10 @@ def process_cache(cache_dir, out_dir, scope_path=None):
         stream = STREAM_20S if fast else STREAM_120S
         good = good_mask(lc["time"], lc["flux"], lc["quality"])
         cov = build_coverage(lc["time"], good, lc["timedel_days"],
-                             lc["timepixr"])
+                             lc["timepixr"], lc["cadence_no"])
         events = detect_flares(lc["time"], lc["flux"], good,
                                lc["cadence_sec"], lc["timepixr"],
-                               lc["timedel_days"])
+                               lc["timedel_days"], lc["cadence_no"])
         events_by_stream.setdefault(stream, []).extend(events)
         coverage_by_stream.setdefault(stream, []).extend(cov)
         detail[name] = {

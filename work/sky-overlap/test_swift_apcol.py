@@ -223,6 +223,107 @@ class DetectionTests(unittest.TestCase):
         lc = sa.bin_lightcurve(kt, kx, ky, 2000.0, 2000.0, self.GTI)
         self.assertEqual(sa.detect_events(lc), [])
 
+    @staticmethod
+    def _lc(rate, valid=None, bin_s=10.0, quiescent=0.0):
+        rate = np.asarray(rate, dtype=float)
+        n = len(rate)
+        edges = np.arange(n + 1, dtype=float) * bin_s
+        if valid is None:
+            valid = np.ones(n, bool)
+        return {"rate": rate, "valid": np.asarray(valid, bool),
+                "edges": edges, "quiescent": float(quiescent),
+                "sigma": np.ones(n)}
+
+    def test_isolated_spikes_never_merge(self):
+        # Two single above-threshold bins must not form an event, at any
+        # separation: a run needs >=2 consecutive candidate bins first.
+        for gap_bins in (1, 6):
+            rate = np.zeros(2 + gap_bins)
+            rate[0] = rate[-1] = 10.0
+            events = sa.detect_events(self._lc(rate))
+            self.assertEqual(events, [], f"gap {gap_bins} bins")
+
+    def test_exact_60s_gap_does_not_merge(self):
+        # The merge rule is strictly shorter than 60 s.
+        rate = np.array([10., 10.] + [0.] * 6 + [10., 10.])
+        events = sa.detect_events(self._lc(rate))
+        self.assertEqual(len(events), 2)
+
+    def test_short_valid_gap_merges(self):
+        # Positive control: 50 s of observed gap still merges.
+        rate = np.array([10., 10.] + [0.] * 5 + [10., 10.])
+        events = sa.detect_events(self._lc(rate))
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0]["nbins"], 4)
+        self.assertAlmostEqual(events[0]["duration_s"], 90.0)
+
+    def test_invalid_bins_block_merge(self):
+        rate = np.array([10., 10.] + [0.] * 5 + [10., 10.])
+        valid = np.ones(len(rate), bool)
+        valid[2:7] = False
+        events = sa.detect_events(self._lc(rate, valid))
+        self.assertEqual(len(events), 2)
+
+    def test_event_records_counts_and_duration(self):
+        rate = np.array([10., 12., 11.] + [0.] * 20)
+        events = sa.detect_events(self._lc(rate))
+        self.assertEqual(len(events), 1)
+        ev = events[0]
+        self.assertEqual(ev["nbins"], 3)
+        self.assertAlmostEqual(ev["duration_s"], 30.0)
+        self.assertAlmostEqual(ev["end_met"] - ev["onset_met"], 30.0)
+
+    def test_screen_exact_intervals(self):
+        # Bracketed edges fall midway between the last good and the
+        # first flagged photon, so re-applying the screen keeps every
+        # Q0 photon and drops every Q256 photon by construction.
+        t = np.arange(0.0, 35.0, 0.1)
+        q = np.zeros(len(t), dtype=np.int16)
+        q[t < 10.0] = 256
+        q[(t >= 20.0) & (t < 25.0)] = 256
+        q[t >= 30.0] = 256
+        scr = sa.reconstruct_screen_gti(t, q, [(0.0, 35.0)])
+        self.assertEqual(len(scr), 2)
+        self.assertAlmostEqual(scr[0][0], 10.0)
+        self.assertAlmostEqual(scr[0][1], 19.95)
+        self.assertAlmostEqual(scr[1][0], 25.0)
+        self.assertAlmostEqual(scr[1][1], 29.95)
+
+    def test_screen_splits_on_data_gaps(self):
+        # Unbracketed run ends (data gaps) extend one microsecond past
+        # the last photon so the half-open edge keeps it. The 20 s gap
+        # exceeds the adaptive tolerance (100x the 0.1 s spacing).
+        t = np.concatenate([np.arange(0.0, 10.0, 0.1),
+                            np.arange(30.0, 40.0, 0.1)])
+        q = np.zeros(len(t), dtype=np.int16)
+        scr = sa.reconstruct_screen_gti(t, q, [(0.0, 40.0)])
+        self.assertEqual(len(scr), 2)
+        self.assertAlmostEqual(scr[0][1], 9.900001)
+        self.assertAlmostEqual(scr[1][1], 39.900001)
+
+    def test_screen_empty_when_all_flagged(self):
+        t = np.arange(0.0, 10.0, 0.1)
+        q = np.full(len(t), 256, dtype=np.int16)
+        self.assertEqual(sa.reconstruct_screen_gti(t, q, [(0.0, 10.0)]),
+                         [])
+
+    def test_screen_rejects_foreign_bits(self):
+        t = np.arange(0.0, 10.0, 0.1)
+        q = np.zeros(len(t), dtype=np.int16)
+        q[5] = 1
+        with self.assertRaises(ValueError):
+            sa.reconstruct_screen_gti(t, q, [(0.0, 10.0)])
+
+    def test_screen_intersects_stdgti(self):
+        t = np.arange(0.0, 30.0, 0.1)
+        q = np.zeros(len(t), dtype=np.int16)
+        scr = sa.reconstruct_screen_gti(t, q, [(0.0, 10.0), (20.0, 30.0)])
+        self.assertEqual(len(scr), 2)
+        self.assertAlmostEqual(scr[0][0], 0.0)
+        self.assertAlmostEqual(scr[0][1], 10.0)
+        self.assertAlmostEqual(scr[1][0], 20.0)
+        self.assertAlmostEqual(scr[1][1], 29.900001)
+
 
 class FragmentTests(unittest.TestCase):
     def test_fragments_build_and_match(self):
@@ -384,6 +485,24 @@ class RealFileTests(unittest.TestCase):
             total += sum(b - a for a, b in ev["gti"])
         self.assertGreater(total, 0.0)
 
+    def test_screen_separates_real_flags_exactly(self):
+        # On real files the reconstructed screen keeps every Q0 photon
+        # and drops every Q256 photon: the flag is a pure time screen.
+        for path in real_event_files():
+            with self.subTest(path=path.name):
+                ev = sa.read_event_file(path)
+                scr = sa.reconstruct_screen_gti(ev["time"], ev["quality"],
+                                                ev["gti"])
+                t, _, _ = sa.select_photons(ev["time"], ev["x"], ev["y"],
+                                            ev["quality"], scr, accept=(0,))
+                mask = (ev["quality"] == 0) & sa.photon_inside_gti(
+                    ev["time"], scr)
+                np.testing.assert_array_equal(t, ev["time"][mask])
+                self.assertTrue(np.all(mask[ev["quality"] == 0]),
+                                "Q0 photon outside screen")
+                self.assertFalse(np.any(mask[ev["quality"] == 256]),
+                                 "Q256 photon inside screen")
+
     def test_utcfinit_matches_caldb_clock_file(self):
         # The per-file UTCFINIT correction must agree with the mission
         # CALDB clock file (swclockcor, 10 us accuracy) at file start
@@ -452,9 +571,10 @@ class ComparisonTests(unittest.TestCase):
 
 @unittest.skipUnless(HAS_ASTROPY, "astropy not installed")
 class PipelineTests(unittest.TestCase):
-    def make_event_fits(self, path, t, x, y, gti):
+    def make_event_fits(self, path, t, x, y, gti, quality=None):
         from astropy.io import fits
-        q = np.zeros(len(t), dtype=np.int16)
+        q = (np.zeros(len(t), dtype=np.int16) if quality is None
+             else np.asarray(quality, dtype=np.int16))
         cols = [fits.Column(name="TIME", format="1D", array=t),
                 fits.Column(name="X", format="1I", array=x.astype(np.int16)),
                 fits.Column(name="Y", format="1I", array=y.astype(np.int16)),
@@ -484,6 +604,28 @@ class PipelineTests(unittest.TestCase):
              fits.Column(name="STOP", format="1D", array=b)], name="STDGTI")
         fits.HDUList([fits.PrimaryHDU(), ev, gti_hdu]).writeto(path)
 
+    def test_process_file_mission_screen(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "synth.evt"
+            t, x, y = synth_events(21, 1500.0, 0.05,
+                                   flare=(1000.0, 15.0, 400.0),
+                                   cx=2005.0, cy=1998.0)
+            q = np.zeros(len(t), dtype=np.int16)
+            q[t < 750.0] = 256
+            self.make_event_fits(path, t, x, y, [(0.0, 1500.0)],
+                                 quality=q)
+            res = sa.process_file(path, screen="mission")
+            self.assertEqual(res["screen"]["mode"], "mission")
+            self.assertLess(res["n_kept"], res["n_photons"])
+            self.assertLess(res["screen"]["exposure_s"], 1500.0)
+            self.assertGreater(res["screen"]["exposure_s"], 0.0)
+            for a, b in res["gti"]:
+                self.assertGreaterEqual(a, 750.0)
+            self.assertEqual(len(res["events"]), 1)
+            self.assertGreaterEqual(res["events"][0]["onset_met"], 750.0)
+            with self.assertRaises(ValueError):
+                sa.process_file(path, screen="bogus")
+
     def test_process_synthetic_fits_finds_flare(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "synth.evt"
@@ -510,6 +652,14 @@ class PipelineTests(unittest.TestCase):
             self.assertEqual(summary["n_files"], 1)
             self.assertEqual(len(summary["derived"]), 1)
             build(tmp / "events.csv", tmp / "coverage.csv", tmp / "index")
+            # The sidecar persists the recorded count and duration.
+            with open(tmp / "events_bjd.csv", newline="") as f:
+                side = list(csv.DictReader(f))
+            self.assertEqual(len(side), 1)
+            ev = summary["derived"][0]
+            self.assertEqual(int(side[0]["nbins"]), ev["nbins"])
+            self.assertAlmostEqual(float(side[0]["duration_s"]),
+                                   ev["duration_s"])
 
     def test_missing_stdgti_raises_clear_error(self):
         from astropy.io import fits

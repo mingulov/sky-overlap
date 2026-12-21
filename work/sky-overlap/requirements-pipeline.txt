@@ -1,6 +1,9 @@
 # Pipeline dependencies for the AP Col adapters (tess_apcol, swift_apcol).
 # Versions verified on 2026-12-20 (CPython 3.14.4). The index core
 # (sky_overlap.py etc.) still needs numpy==2.3.5 only (requirements.txt).
+# matplotlib serves sensitivity_plot.py (reproduce.sh step); nothing else
+# pulls it in, so it is pinned explicitly.
 numpy==2.3.5
 astroquery==0.4.12
 astropy==8.0.3
+matplotlib==3.11.2
